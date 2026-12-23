@@ -1,3 +1,4 @@
+#include "storage_access.hpp"
 #include "bindings.hpp"
 #include "build_profile.hpp"
 #include "util.hpp"
@@ -76,7 +77,7 @@ static void* bootstrap_thread(void*) {
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
-    (void)vm; (void)reserved;
+    storage::init(vm); (void)reserved;
     LOGI("JNI_OnLoad: ADoFai Mobile Level Loader (runtime bindings, page size %d)", getpagesize());
     // Coexistence note: if the original example libTool.so is also loaded,
     // we isolate our rendering to Unity's main GL context only (see

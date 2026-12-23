@@ -45,6 +45,16 @@ adofai-mobilelevelloder/
 ```
 
 
+## Android 11 及以上的文件权限
+
+在主 APK 的 AndroidManifest.xml 中，将下列声明放在 manifest 内、application 外。已有该声明时不必重复添加。仅替换 arm64 分包中的 so 无法增加清单权限。
+
+```xml
+<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+```
+
+首次打开文件浏览器时检查授权。已声明但未授权时，每个进程最多自动打开一次系统设置。用户手动开启后返回，文件列表会在约两秒内刷新。拒绝后可点击“申请所有文件访问权限”重试。系统不支持应用专属授权页时尝试打开权限列表。Android 10 及以下沿用原有目录访问方式。该权限不能访问其他应用的私有目录。
+
 ## 快速开始
 
 1. 从对应提交的 GitHub Actions 运行记录下载 `libadofailoader` 构建产物，或进入 `loader` 目录执行 `./build.sh`。仓库中历史 `out/` 文件不代表当前提交。

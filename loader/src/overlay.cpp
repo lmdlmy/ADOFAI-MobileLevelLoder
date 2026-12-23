@@ -1,3 +1,4 @@
+#include "storage_access.hpp"
 #include "bindings.hpp"
 #include "overlay.hpp"
 #include "input.hpp"
@@ -1264,7 +1265,43 @@ static int draw_browser_list() {
     return kNoSelection;
 }
 
+static storage::State access_state = storage::State::Unavailable;
+static bool asked_this_process = false;
+static bool settings_failed = false;
+
+// Render callbacks resume when the user returns from Settings. Poll only
+// while browsing and never launch a second automatic request on denial.
+static void check_storage(bool opening) {
+    using namespace std::chrono;
+    static steady_clock::time_point next;
+    auto now = steady_clock::now();
+    if (!opening && now < next) return;
+    next = now + seconds(2);
+    const auto previous = access_state;
+    access_state = storage::check();
+    if (!opening && previous != access_state &&
+        (previous == storage::State::Granted || access_state == storage::State::Granted)) {
+        if (!open_directory(g_cwd)) restore_browser_directory();
+    }
+    if (access_state == storage::State::Denied && !asked_this_process) {
+        asked_this_process = true;
+        settings_failed = !storage::request();
+    }
+}
+
 static void draw_file_browser() {
+    check_storage(false);
+    if (access_state == storage::State::Denied || access_state == storage::State::Unavailable) {
+        if (ImGui::Button(S("申请所有文件访问权限", "Allow all files access"))) {
+            asked_this_process = true;
+            settings_failed = !storage::request();
+        }
+        if (settings_failed)
+            ImGui::TextWrapped("%s", S("请在系统设置中手动开启所有文件访问权限", "Enable all files access in Android Settings."));
+    } else if (access_state == storage::State::MissingDeclaration) {
+        ImGui::TextWrapped("%s", S("主 APK 未声明 MANAGE_EXTERNAL_STORAGE，仍可浏览可访问的目录。",
+                                   "Base APK lacks MANAGE_EXTERNAL_STORAGE. Accessible folders remain available."));
+    }
     draw_browser_toolbar();
     if (g_status[0]) {
         const ImVec4 color = g_status_kind == 2 ? ImVec4(0.95f, 0.45f, 0.35f, 1.0f)
@@ -1431,6 +1468,7 @@ void overlay_render_frame(int fb_w, int fb_h) {
         g_page = 0;
         input_set_ui_open(true);
         input_queue_pause_toggle_for_overlay();
+        check_storage(true);
         restore_browser_directory();
     }
 

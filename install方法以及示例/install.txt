@@ -1,3 +1,7 @@
+Android 11+：在主 APK 的 AndroidManifest.xml 中、<application> 之前声明（已有则跳过）
+<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+首次打开加载关卡时按系统提示手动授权，再返回游戏。
+
 ===============================================================
  冰与火之舞 移动版铺面加载器 (adofai-mobilelevelloder) 安装方法
  适用游戏: com.fizzd.connectedworlds (v3.3.1, arm64, Unity 6000.3.10f1 il2cpp)
