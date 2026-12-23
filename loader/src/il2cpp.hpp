@@ -43,6 +43,8 @@ struct Il2CppApi {
     Il2CppClass* (*class_from_name)(const Il2CppImage*, const char* ns, const char* name);
     FieldInfo* (*class_get_field_from_name)(Il2CppClass*, const char*);
     const MethodInfo* (*class_get_method_from_name)(Il2CppClass*, const char*, int);
+    void (*field_get_value)(Il2CppObject*, FieldInfo*, void*);
+    void (*field_set_value)(Il2CppObject*, FieldInfo*, void*);
     void (*field_static_get_value)(FieldInfo*, void*);
     void (*field_static_set_value)(FieldInfo*, void*);
     Il2CppString* (*string_new)(const char*);

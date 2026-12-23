@@ -1,3 +1,4 @@
+#include "build_profile.hpp"
 #include "util.hpp"
 #include "il2cpp.hpp"
 #include "game.hpp"
@@ -27,6 +28,14 @@ static void* bootstrap_thread(void*) {
     }
     if (!g_il2cpp_base) { LOGE("bootstrap: libil2cpp.so never loaded"); return nullptr; }
     LOGI("bootstrap: libil2cpp.so @ 0x%llx", (unsigned long long)g_il2cpp_base);
+
+    profile::active = profile::detect(reinterpret_cast<const void*>(g_il2cpp_base));
+    if (profile::active == profile::Build::Unknown) {
+        LOGE("bootstrap: unsupported libil2cpp Build ID, no hooks installed");
+        return nullptr;
+    }
+    LOGI("bootstrap: arm64 profile %s",
+         profile::active == profile::Build::V341 ? "3.4.1" : "3.3.1");
 
     // 2) resolve il2cpp API symbols (dlsym only, no calls into il2cpp)
     for (int i = 0; i < 1000 && !il2cpp_resolve(); i++) usleep(20 * 1000);

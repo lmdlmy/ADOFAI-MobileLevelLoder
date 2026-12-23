@@ -2,8 +2,19 @@
 
 ## 冰与火之舞 · 移动版谱面加载器
 
-对《冰与火之舞》(A Dance of Fire and Ice) Android 移动版（`com.fizzd.connectedworlds`，v3.3.1，Unity 6000.3.10f1 + il2cpp）注入一个 ImGui 文件选择器，用于加载自定义谱面（`.adofai`）。虽然官方移动版未提供该入口，但游戏的自定义关卡游玩场景 `scnGame` 及其完整加载管线（PC 遗留代码）都随包保留，本工具把这条链路完整接了起来。
+对《冰与火之舞》(A Dance of Fire and Ice) Android 移动版（`com.fizzd.connectedworlds`，arm64，v3.3.1 / v3.4.1，IL2CPP）注入一个 ImGui 文件选择器，用于加载自定义谱面（`.adofai`）。虽然官方移动版未提供该入口，但游戏的自定义关卡游玩场景 `scnGame` 及其完整加载管线（PC 遗留代码）都随包保留，本工具把这条链路完整接了起来。
 
+
+## 版本匹配
+
+Loader 在安装 Hook 前检查内存中 libil2cpp.so 的 GNU Build ID。未知构建会跳过所有 Hook。日志中的 `bootstrap: arm64 profile` 显示实际选中的版本。
+
+| 游戏版本 | arm64 libil2cpp.so Build ID |
+| --- | --- |
+| 3.3.1 | `47b7ab400aec5ed73e7faad6f4d41e5932bd6f0c` |
+| 3.4.1 | `f8736b9c8ba4eb84fca0d03896b92c9a8cf133e5` |
+
+3.4.1 地址已静态核对，真机测试待完成。仓库 gamelibs 保留 3.3.1 样本。测试时仅替换 `libadofailoader.so`，保留对应游戏版本的原生库和元数据。
 
 ## 目录结构
 

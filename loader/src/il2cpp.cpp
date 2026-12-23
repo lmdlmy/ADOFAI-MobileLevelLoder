@@ -1,3 +1,4 @@
+#include "build_profile.hpp"
 #include "il2cpp.hpp"
 #include "util.hpp"
 #include <dlfcn.h>
@@ -25,28 +26,30 @@ static void* open_il2cpp_handle() {
 // Hard-coded export table (RVAs into libil2cpp.so, from the game's
 // libil2cpp.so symbol table) as a last-resort fallback if the linker refuses
 // dlsym lookups on this device.
-struct ApiEntry { const char* name; uint64_t rva; };
+struct ApiEntry { const char* name; profile::Rva rva; };
 static const ApiEntry kApiTable[] = {
-    { "il2cpp_resolve_icall",             0x1F55760 },
-    { "il2cpp_domain_get",                0x1F55C88 },
-    { "il2cpp_domain_get_assemblies",     0x1F55C94 },
-    { "il2cpp_assembly_get_image",        0x1F5578C },
-    { "il2cpp_image_get_name",            0x1F56360 },
-    { "il2cpp_class_from_name",           0x1F557C4 },
-    { "il2cpp_class_get_field_from_name", 0x1F557E4 },
-    { "il2cpp_class_get_method_from_name",0x1F557EC },
-    { "il2cpp_field_static_get_value",    0x1F55E7C },
-    { "il2cpp_field_static_set_value",    0x1F55E80 },
-    { "il2cpp_string_new",                0x1F560C8 },
-    { "il2cpp_string_new_len",            0x1F560D4 },
-    { "il2cpp_runtime_invoke",            0x1F560AC },
-    { "il2cpp_thread_attach",             0x1F560E4 },
-    { "il2cpp_value_box",                 0x1F56088 },
-    { "il2cpp_class_get_type",            0x1F5586C },
-    { "il2cpp_type_get_object",           0x1F56138 },
-    { "il2cpp_object_new",                0x1F56064 },
-    { "il2cpp_free",                      0x1F55768 },
-    { "il2cpp_class_get_name",            0x1F557F0 },
+    { "il2cpp_field_set_value", {0x1F55E74, 0x1F52584} },
+    { "il2cpp_field_get_value", {0x1F55E68, 0x1F52578} },
+    { "il2cpp_resolve_icall",             {0x1F55760, 0x1F51E70} },
+    { "il2cpp_domain_get",                {0x1F55C88, 0x1F52398} },
+    { "il2cpp_domain_get_assemblies",     {0x1F55C94, 0x1F523A4} },
+    { "il2cpp_assembly_get_image",        {0x1F5578C, 0x1F51E9C} },
+    { "il2cpp_image_get_name",            {0x1F56360, 0x1F52A70} },
+    { "il2cpp_class_from_name",           {0x1F557C4, 0x1F51ED4} },
+    { "il2cpp_class_get_field_from_name", {0x1F557E4, 0x1F51EF4} },
+    { "il2cpp_class_get_method_from_name",{0x1F557EC, 0x1F51EFC} },
+    { "il2cpp_field_static_get_value",    {0x1F55E7C, 0x1F5258C} },
+    { "il2cpp_field_static_set_value",    {0x1F55E80, 0x1F52590} },
+    { "il2cpp_string_new",                {0x1F560C8, 0x1F527D8} },
+    { "il2cpp_string_new_len",            {0x1F560D4, 0x1F527E4} },
+    { "il2cpp_runtime_invoke",            {0x1F560AC, 0x1F527BC} },
+    { "il2cpp_thread_attach",             {0x1F560E4, 0x1F527F4} },
+    { "il2cpp_value_box",                 {0x1F56088, 0x1F52798} },
+    { "il2cpp_class_get_type",            {0x1F5586C, 0x1F51F7C} },
+    { "il2cpp_type_get_object",           {0x1F56138, 0x1F52848} },
+    { "il2cpp_object_new",                {0x1F56064, 0x1F52774} },
+    { "il2cpp_free",                      {0x1F55768, 0x1F51E78} },
+    { "il2cpp_class_get_name",            {0x1F557F0, 0x1F51F00} },
 };
 
 static void* resolve_sym(const char* sym) {
@@ -86,6 +89,8 @@ bool il2cpp_resolve() {
     }
     done = true;
     ok = true;
+    RESOLVE(field_get_value, "il2cpp_field_get_value");
+    RESOLVE(field_set_value, "il2cpp_field_set_value");
     RESOLVE(domain_get, "il2cpp_domain_get");
     RESOLVE(domain_get_assemblies, "il2cpp_domain_get_assemblies");
     RESOLVE(assembly_get_image, "il2cpp_assembly_get_image");

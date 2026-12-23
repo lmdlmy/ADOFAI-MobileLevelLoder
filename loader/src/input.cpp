@@ -1,3 +1,4 @@
+#include "build_profile.hpp"
 #include "input.hpp"
 #include "hooks.hpp"
 #include "il2cpp.hpp"
@@ -9,14 +10,14 @@
 #include <atomic>
 #include <string>
 
-// RVAs (from dump)
-static const uint64_t RVA_Input_get_touchCount    = 0x46206DC; // static int Input.get_touchCount()
-static const uint64_t RVA_Input_GetTouch          = 0x461FE20; // static Touch Input.GetTouch(int)
-static const uint64_t RVA_Input_get_touches       = 0x4620818; // static Touch[] Input.get_touches()
-static const uint64_t RVA_Input_GetMouseButton    = 0x461FD44; // static bool Input.GetMouseButton(int)
-static const uint64_t RVA_Input_GetMouseButtonDown= 0x461FD80;
-static const uint64_t RVA_Input_GetMouseButtonUp  = 0x461FDBC;
-static const uint64_t RVA_Input_get_mousePosition = 0x4620204; // static Vector3 (HFA)
+// arm64 RVAs in order 3.3.1, 3.4.1
+static constexpr profile::Rva RVA_Input_get_touchCount    = {0x46206DC, 0x45ECF98}; // static int Input.get_touchCount()
+static constexpr profile::Rva RVA_Input_GetTouch          = {0x461FE20, 0x45EC6DC}; // static Touch Input.GetTouch(int)
+static constexpr profile::Rva RVA_Input_get_touches       = {0x4620818, 0x45ED0D4}; // static Touch[] Input.get_touches()
+static constexpr profile::Rva RVA_Input_GetMouseButton    = {0x461FD44, 0x45EC600}; // static bool Input.GetMouseButton(int)
+static constexpr profile::Rva RVA_Input_GetMouseButtonDown= {0x461FD80, 0x45EC63C};
+static constexpr profile::Rva RVA_Input_GetMouseButtonUp  = {0x461FDBC, 0x45EC678};
+static constexpr profile::Rva RVA_Input_get_mousePosition = {0x4620204, 0x45ECAC0}; // static Vector3 (HFA)
 
 // Touch struct layout (verified in dump): fingerId @0, position @4, phase @36
 #define TOUCH_POS   4
