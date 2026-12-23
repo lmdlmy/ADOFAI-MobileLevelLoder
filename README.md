@@ -18,7 +18,7 @@
 | 3.3.1 | `47b7ab400aec5ed73e7faad6f4d41e5932bd6f0c` |
 | 3.4.1 | `f8736b9c8ba4eb84fca0d03896b92c9a8cf133e5` |
 
-两个构建已做静态检查，动态模式和真机功能仍需验证。仓库 gamelibs 保留 3.3.1 样本。测试时仅替换 `libadofailoader.so`，保留对应游戏版本的原生库和元数据。
+两个构建已做静态检查，动态模式和真机功能仍需验证。仓库 gamelibs 根目录保留 3.3.1 样本。测试时仅替换 `libadofailoader.so`，保留对应游戏版本的原生库和元数据。
 
 ## 目录结构
 
@@ -44,6 +44,18 @@ adofai-mobilelevelloder/
 
 ```
 
+
+## 3.4.1 分析样本
+
+[arm64-v8a](gamelibs/3.4.1/arm64-v8a/) 收录 3.4.1 分包中的四个游戏原生库。libmain.so 和 lib_burst_generated.so 为原文件，libil2cpp.so、libunity.so 为无损 XZ 分卷。仓库根目录执行以下命令即可原地还原并逐个校验 SHA-256。只需要 Python 3 标准库。
+
+```sh
+python gamelibs/3.4.1/arm64-v8a/restore.py
+```
+
+## 日志保留
+
+开启日志后，adofailoader.log 按时间顺序保留最近 1,000 条记录。首次写入时自动裁剪旧日志，满额后每新增一条淘汰最早一条。关闭再开启或重启游戏会延续已有记录。清理日志会重置计数。
 
 ## Android 11 及以上的文件权限
 
