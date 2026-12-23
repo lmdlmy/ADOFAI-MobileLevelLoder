@@ -38,6 +38,10 @@ struct LoaderSettings {
     bool autoplay = false;
     bool show_only_levels = true;
     bool logging = true;
+    int log_kb = 200;
+    float win_x = 0.25f, win_y = 0.1f, win_w = 0.5f, win_h = 0.8f;
+    float button_x = -1, button_y = -1;
+    int button_edge = 0;
     int difficulty = 1;
     std::string last_level_dir;
 };

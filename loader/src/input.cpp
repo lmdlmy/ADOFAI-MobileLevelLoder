@@ -1,3 +1,4 @@
+#include "bindings.hpp"
 #include "input.hpp"
 #include "hooks.hpp"
 #include "il2cpp.hpp"
@@ -9,14 +10,6 @@
 #include <atomic>
 #include <string>
 
-// RVAs (from dump)
-static const uint64_t RVA_Input_get_touchCount    = 0x46206DC; // static int Input.get_touchCount()
-static const uint64_t RVA_Input_GetTouch          = 0x461FE20; // static Touch Input.GetTouch(int)
-static const uint64_t RVA_Input_get_touches       = 0x4620818; // static Touch[] Input.get_touches()
-static const uint64_t RVA_Input_GetMouseButton    = 0x461FD44; // static bool Input.GetMouseButton(int)
-static const uint64_t RVA_Input_GetMouseButtonDown= 0x461FD80;
-static const uint64_t RVA_Input_GetMouseButtonUp  = 0x461FDBC;
-static const uint64_t RVA_Input_get_mousePosition = 0x4620204; // static Vector3 (HFA)
 
 // Touch struct layout (verified in dump): fingerId @0, position @4, phase @36
 #define TOUCH_POS   4
@@ -30,6 +23,8 @@ extern "C" void hk_GetTouch_asm(void);
 static std::atomic<bool> g_ui_open{false};
 static std::atomic<bool> g_button_tapped{false};
 static FloatingButtonLayout g_btn{};
+static bool button_changed = false;
+static float saved_x = -1, saved_y = -1;
 static std::mutex g_btn_mutex;
 static float g_display_w = 0.0f, g_display_h = 0.0f;
 
@@ -135,6 +130,9 @@ static void finish_button_gesture(bool cancelled) {
         if (*nearest <= std::min(g_display_w, g_display_h) * 0.10f) {
             dock_button(edges[nearest - distances]);
         }
+        saved_x = std::clamp(g_btn.x / std::max(1.f,g_display_w-g_btn.width),0.f,1.f);
+        saved_y = std::clamp(g_btn.y / std::max(1.f,g_display_h-g_btn.height),0.f,1.f);
+        button_changed = true;
     } else if (!cancelled) {
         g_button_tapped.store(true);
     }
@@ -234,7 +232,6 @@ static bool route_touch_samples(TouchEvent* touches, int count) {
     static thread_local bool processing = false;
     if (!processing) {
         processing = true;
-        if (!game_ready()) game_init();
         if (game_ready()) process_main_thread_actions();
         processing = false;
     }
@@ -325,23 +322,23 @@ bool input_hooks_install() {
     if (orig_touchcount) return true; // already installed
     if (!g_il2cpp_base) return false;
 
-    void* get_touch = reinterpret_cast<void*>(g_il2cpp_base + RVA_Input_GetTouch);
-    void* touch_trampoline = hook_install(get_touch, reinterpret_cast<void*>(&hk_GetTouch_asm));
-    raw_gettouch = touch_trampoline ? touch_trampoline : get_touch;
-    void* touch_count = reinterpret_cast<void*>(g_il2cpp_base + RVA_Input_get_touchCount);
-    orig_touchcount = reinterpret_cast<pfn_get_touchcount>(
-        hook_install(touch_count, reinterpret_cast<void*>(&hk_get_touchCount)));
+    void* get_touch = reinterpret_cast<void*>(binding::Input_GetTouch);
+    hook_bind(raw_gettouch, get_touch, reinterpret_cast<void*>(&hk_GetTouch_asm));
+    void* touch_trampoline = raw_gettouch;
+    if (!raw_gettouch) raw_gettouch = get_touch;
+    void* touch_count = reinterpret_cast<void*>(binding::Input_get_touchCount);
+    hook_bind(orig_touchcount, touch_count, reinterpret_cast<void*>(&hk_get_touchCount));
     raw_touchcount = orig_touchcount ? orig_touchcount : reinterpret_cast<pfn_get_touchcount>(touch_count);
-    orig_mouse_btn = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButton), (void*)&hk_GetMouseButton);
-    orig_mouse_btn_down = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButtonDown), (void*)&hk_GetMouseButtonDown);
-    orig_mouse_btn_up = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButtonUp), (void*)&hk_GetMouseButtonUp);
-    orig_mouse_pos = (pfn_get_mouse_position)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_get_mousePosition), (void*)&hk_get_mousePosition_c);
-    orig_get_touches = (pfn_get_touches)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_get_touches), (void*)&hk_get_touches);
+    hook_bind(orig_mouse_btn,
+        (void*)(binding::Input_GetMouseButton), (void*)&hk_GetMouseButton);
+    hook_bind(orig_mouse_btn_down,
+        (void*)(binding::Input_GetMouseButtonDown), (void*)&hk_GetMouseButtonDown);
+    hook_bind(orig_mouse_btn_up,
+        (void*)(binding::Input_GetMouseButtonUp), (void*)&hk_GetMouseButtonUp);
+    hook_bind(orig_mouse_pos,
+        (void*)(binding::Input_get_mousePosition), (void*)&hk_get_mousePosition_c);
+    hook_bind(orig_get_touches,
+        (void*)(binding::Input_get_touches), (void*)&hk_get_touches);
 
     const bool ok = orig_touchcount || orig_get_touches || orig_mouse_btn ||
                     orig_mouse_btn_down || orig_mouse_btn_up;
@@ -352,6 +349,21 @@ bool input_hooks_install() {
     return ok;
 }
 
+void input_restore_button(float x, float y, ButtonEdge edge) {
+    std::lock_guard<std::mutex> lock(g_btn_mutex);
+    if (button_changed || x<0 || y<0) return;
+    saved_x=x; saved_y=y; g_btn.edge=edge;
+    g_display_w=g_display_h=0;
+}
+
+bool input_take_button_change(float& x, float& y, ButtonEdge& edge) {
+    std::lock_guard<std::mutex> lock(g_btn_mutex);
+    if (!button_changed) return false;
+    x=saved_x; y=saved_y; edge=g_btn.edge;
+    button_changed=false;
+    return true;
+}
+
 FloatingButtonLayout input_layout_button(float display_w, float display_h, float width, float height) {
     std::lock_guard<std::mutex> lock(g_btn_mutex);
     width = std::min(width, display_w);
@@ -359,8 +371,8 @@ FloatingButtonLayout input_layout_button(float display_w, float display_h, float
     if (g_display_w == display_w && g_display_h == display_h &&
         g_btn.width == width && g_btn.height == height) return g_btn;
 
-    const float x = g_display_w > 0 ? g_btn.x * display_w / g_display_w : 10.0f;
-    const float y = g_display_h > 0 ? g_btn.y * display_h / g_display_h : 10.0f;
+    const float x = saved_x >= 0 ? saved_x * (display_w-width) : 10.0f;
+    const float y = saved_y >= 0 ? saved_y * (display_h-height) : 10.0f;
     g_display_w = display_w;
     g_display_h = display_h;
     g_btn.width = width;

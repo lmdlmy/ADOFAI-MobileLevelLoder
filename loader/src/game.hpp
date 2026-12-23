@@ -2,8 +2,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-// Game (A Dance of Fire and Ice 3.3.1, Unity 6000.3.10f1, il2cpp) bindings.
-// All addresses are RVAs inside libil2cpp.so, verified against the libtool dump.
+// Validate managed fields while the bootstrap worker is attached.
+bool game_prepare_bindings();
 
 // Initializes bindings. Returns true when everything is resolved.
 bool game_init();

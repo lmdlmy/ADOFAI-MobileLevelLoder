@@ -1,3 +1,4 @@
+#include "bindings.hpp"
 #include "render.hpp"
 #include "hooks.hpp"
 #include "overlay.hpp"
@@ -47,7 +48,15 @@ static void ensure_gl_ready(EGLDisplay dpy, EGLSurface surf) {
     LOGI("render: ImGui GLES3 ready (%dx%d, ctx=%p)", w, h, ctx);
 }
 
+static std::atomic<unsigned> frames{0};
+bool render_has_frames() { return frames.load() >= 8; }
+
 extern "C" EGLBoolean hk_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
+    if (!binding::charts.load()) {
+        EGLBoolean shown = orig_eglSwapBuffers(dpy, surface);
+        if (shown && eglGetCurrentContext() != EGL_NO_CONTEXT && !render_has_frames()) ++frames;
+        return shown;
+    }
     // draw the overlay on top of Unity's frame before presenting.
     // Only render on Unity's main GL context. If the game recreates its
     // context (observed on some devices/launches), re-capture after a short
@@ -92,7 +101,7 @@ bool render_install_egl_hook() {
     if (!fn) fn = dlsym(egl, "eglSwapBuffers");
     if (!fn) { LOGE("render: eglSwapBuffers not found"); return false; }
 
-    orig_eglSwapBuffers = (pfn_eglSwapBuffers)hook_install(fn, (void*)&hk_eglSwapBuffers);
+    hook_bind(orig_eglSwapBuffers, fn, (void*)&hk_eglSwapBuffers);
     if (!orig_eglSwapBuffers) { LOGE("render: eglSwapBuffers hook failed"); return false; }
     LOGI("render: eglSwapBuffers hooked @%p (orig %p)", fn, (void*)orig_eglSwapBuffers);
     return true;

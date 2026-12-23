@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <mutex>
 
 // ---------------------------------------------------------------- helpers
 
@@ -110,7 +111,7 @@ static uint64_t page_ceil(uint64_t address) {
 }
 
 static size_t trampoline_map_size() {
-    return page_size() > 0x2000 ? page_size() : 0x2000;
+    return page_size();
 }
 
 // Find a free page near `target` (within +-100MB), preferring the closest.
@@ -163,20 +164,6 @@ static void* alloc_near_page(uint64_t target) {
     return p;
 }
 
-// Classify PC-relative instructions (cannot be moved without fixup).
-static bool is_pcrel(uint32_t insn) {
-    if ((insn & 0x7C000000) == 0x14000000) return true; // B / BL
-    if ((insn & 0xFF000010) == 0x54000000) return true; // B.cond
-    if ((insn & 0x7E000000) == 0x34000000) return true; // CBZ / CBNZ
-    if ((insn & 0x7E000000) == 0x36000000) return true; // TBZ / TBNZ
-    if ((insn & 0x1F000000) == 0x10000000) return true; // ADR / ADRP
-    if ((insn & 0x3B000000) == 0x18000000) return true; // LDR literal (w)
-    if ((insn & 0x3B000000) == 0x58000000) return true; // LDR literal (x)
-    if ((insn & 0x3B000000) == 0x98000000) return true; // LDRSW literal
-    if ((insn & 0x3B000000) == 0xD8000000) return true; // PRFM literal
-    return false;
-}
-
 // Rewrite a single 32-bit instruction at an arbitrary address (used to
 // patch unconditional branches inside game functions).
 void patch_write_u32(void* addr, uint32_t insn) {
@@ -193,10 +180,57 @@ void patch_write_u32(void* addr, uint32_t insn) {
 }
 
 void* hook_install(void* target, void* handler) {
-    if (!target || !handler) return nullptr;
+    return hook_publish(target, handler, nullptr);
+}
+
+// Each hook owns 16 bytes for the veneer and 8 for the trampoline.
+// Keep slots cache-line aligned. Published slots live for the process lifetime.
+// The next slot is committed only after a successful installation.
+namespace {
+constexpr size_t slot_size = 64;
+constexpr size_t trampoline_offset = 32;
+static_assert(trampoline_offset >= 16 && trampoline_offset + 8 <= slot_size);
+struct HookPage {
+    uint8_t* base;
+    size_t used;
+    uint8_t* candidate(uint64_t target) const {
+        if (!base || used + slot_size > trampoline_map_size()) return nullptr;
+        auto* slot = base + used;
+        if (!enc_b(0x14000000, uint64_t(slot), target) ||
+            !enc_b(0x14000000, target + 4, uint64_t(slot + trampoline_offset + 4)))
+            return nullptr;
+        return slot;
+    }
+};
+std::mutex install_lock;
+HookPage pages[64]{};
+
+HookPage* reserve_page(uint64_t target) {
+    HookPage* empty = nullptr;
+    for (auto& page : pages) {
+        if (page.candidate(target)) return &page;
+        if (!page.base && !empty) empty = &page;
+    }
+    if (!empty) return nullptr;
+    empty->base = static_cast<uint8_t*>(alloc_near_page(target));
+    if (!empty->base) return nullptr;
+    if (!empty->candidate(target)) {
+        munmap(empty->base, trampoline_map_size());
+        empty->base = nullptr;
+        return nullptr;
+    }
+    LOGI("hook: shared page %p (%zu slots)", empty->base, trampoline_map_size()/slot_size);
+    return empty;
+}
+}
+
+void* hook_publish(void* target, void* handler, void* original_slot) {
+    if (!target || !handler || (uintptr_t(target) & 3)) return nullptr;
     uint64_t t = (uint64_t)target;
 
-    void* np = alloc_near_page(t);
+    std::lock_guard<std::mutex> lock(install_lock);
+    auto* pool = reserve_page(t);
+    auto* np = pool ? pool->candidate(t) : nullptr;
     if (!np) { LOGE("hook: no near page for %p", target); return nullptr; }
 
     // veneer at np+0: LDR X16,#8 ; BR X16 ; .quad handler
@@ -205,60 +239,33 @@ void* hook_install(void* target, void* handler) {
     write64((uint8_t*)np + 8, (uint64_t)handler);
     __builtin___clear_cache((char*)np, (char*)np + 16);
 
-    uint8_t* tramp = (uint8_t*)np + 0x100;
+    uint8_t* tramp = np + trampoline_offset;
     uint32_t insn0 = read32(target);
-    const bool short_patch = !is_pcrel(insn0);
+
     const uint64_t page = page_floor(t);
-    const size_t length = page_ceil(t + (short_patch ? 4 : 16)) - page;
+    const size_t length = page_ceil(t + 4) - page;
 
     if (mprotect((void*)page, length, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         LOGE("hook: mprotect failed %p", (void*)page);
-        munmap(np, trampoline_map_size());
         return nullptr;
     }
 
-    if (short_patch) {
-        // Patch only 4 bytes: B veneer. Trampoline = insn0 + B target+4.
-        int64_t off = ((int64_t)np - (int64_t)t) >> 2;
-        if (off < -(1 << 25) || off >= (1 << 25)) {
-            LOGE("hook: veneer out of B range for %p", target);
-            mprotect((void*)page, length, PROT_READ | PROT_EXEC);
-            munmap(np, trampoline_map_size());
-            return nullptr;
-        }
-        write32(tramp, insn0);
-        uint32_t jb = enc_b(0x14000000, t + 4, (uint64_t)(tramp + 4));
-        if (!jb) { mprotect((void*)page, length, PROT_READ | PROT_EXEC); munmap(np, trampoline_map_size()); return nullptr; }
-        write32(tramp + 4, jb);
-        __builtin___clear_cache((char*)tramp, (char*)tramp + 8);
-
-        write32(target, 0x14000000 | ((uint32_t)off & 0x03FFFFFF));
-        __builtin___clear_cache((char*)target, (char*)target + 4);
+    // Unity may already be running. Publish the original before redirecting
+    // execution, and change only one aligned instruction on the live page.
+    uint32_t jump = enc_b(0x14000000, uint64_t(np), t);
+    uint32_t back = enc_b(0x14000000, t + 4, uint64_t(tramp + 4));
+    if (!jump || !back || (t & 3) ||
+        !relocate_one(insn0, t, tramp, uint64_t(tramp))) {
         mprotect((void*)page, length, PROT_READ | PROT_EXEC);
-    } else {
-        // 16-byte patch: relocate the first 4 instructions into the trampoline.
-        for (int i = 0; i < 4; i++) {
-            uint32_t insn = read32((uint8_t*)target + i * 4);
-            if (!relocate_one(insn, t + i * 4, tramp + i * 4, (uint64_t)(tramp + i * 4))) {
-                LOGE("hook: relocate failed at %p insn %08x", (uint8_t*)target + i * 4, insn);
-                mprotect((void*)page, length, PROT_READ | PROT_EXEC);
-                munmap(np, trampoline_map_size());
-                return nullptr;
-            }
-        }
-        uint32_t jmp_back = enc_b(0x14000000, t + 16, (uint64_t)(tramp + 16));
-        if (!jmp_back) { mprotect((void*)page, length, PROT_READ | PROT_EXEC); munmap(np, trampoline_map_size()); return nullptr; }
-        write32(tramp + 16, jmp_back);
-        __builtin___clear_cache((char*)tramp, (char*)tramp + 20);
-
-        write32(target, 0x58000050);
-        write32((uint8_t*)target + 4, 0xD61F0200);
-        write64((uint8_t*)target + 8, (uint64_t)np);
-        __builtin___clear_cache((char*)target, (char*)target + 16);
-        mprotect((void*)page, length, PROT_READ | PROT_EXEC);
+        return nullptr;
     }
-
-    LOGI("hook: installed %p -> %p (tramp %p, %s)", target, handler, tramp,
-         short_patch ? "short" : "full");
+    write32(tramp + 4, back);
+    __builtin___clear_cache((char*)tramp, (char*)tramp + 8);
+    pool->used += slot_size;
+    if (original_slot) memcpy(original_slot, &tramp, sizeof(tramp));
+    __atomic_store_n(static_cast<uint32_t*>(target), jump, __ATOMIC_RELEASE);
+    __builtin___clear_cache((char*)target, (char*)target + 4);
+    mprotect((void*)page, length, PROT_READ | PROT_EXEC);
+    LOGI("hook: installed %p -> %p", target, handler);
     return tramp;
 }

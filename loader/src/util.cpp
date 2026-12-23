@@ -1,3 +1,4 @@
+#include "log_window.hpp"
 #include "util.hpp"
 #include <android/log.h>
 #include <link.h>
@@ -18,8 +19,8 @@
 //   /storage/emulated/0/Android/data/com.fizzd.connectedworlds/files/log/adofailoader.log
 // Levels: [I] info / [W] warn / [E] error.
 static std::mutex g_log_mutex;
-static FILE* g_log_file = nullptr;
-static bool g_log_tried = false;
+static LogWindow g_log_window;
+static bool g_log_open = false;
 static LoaderSettings g_settings;
 static bool g_settings_loaded = false;
 
@@ -63,8 +64,7 @@ static void mkdirs(const char* path) {
 }
 
 static void log_file_open() {
-    if (g_log_file || g_log_tried) return;
-    g_log_tried = true;
+    if (g_log_open) return;
     const char* data_dir = get_data_dir();
     char dir[700];
     snprintf(dir, sizeof(dir), "%s/log", data_dir);
@@ -72,7 +72,7 @@ static void log_file_open() {
     mkdirs(dir);
     char path[800];
     snprintf(path, sizeof(path), "%s/adofailoader.log", dir);
-    g_log_file = fopen(path, "a");
+    g_log_open = g_log_window.open(path, g_settings.log_kb);
 }
 
 static std::string settings_file() {
@@ -167,6 +167,25 @@ static void read_key_value_settings(std::string_view contents, LoaderSettings& s
         if (key == "no_fail") read_boolean(value, settings.no_fail);
         if (key == "autoplay") read_boolean(value, settings.autoplay);
         if (key == "show_only_levels") read_boolean(value, settings.show_only_levels);
+        if (key == "log_kb") {
+            char* end = nullptr;
+            long n = strtol(value.c_str(),&end,10);
+            if (*end == 0 && n >= 10 && n <= 200) settings.log_kb = int(n);
+        }
+        if (key == "window") {
+            float x,y,w,h;
+            if (sscanf(value.c_str(),"%f %f %f %f",&x,&y,&w,&h)==4 &&
+                x>=0 && x<=1 && y>=0 && y<=1 && w>0 && w<=1 && h>0 && h<=1) {
+                settings.win_x=x; settings.win_y=y; settings.win_w=w; settings.win_h=h;
+            }
+        }
+        if (key == "button") {
+            float x,y; int edge;
+            if (sscanf(value.c_str(),"%f %f %d",&x,&y,&edge)==3 &&
+                x>=0 && x<=1 && y>=0 && y<=1 && edge>=0 && edge<=4) {
+                settings.button_x=x; settings.button_y=y; settings.button_edge=edge;
+            }
+        }
         if (key == "logging") read_boolean(value, settings.logging);
         if (key == "difficulty") read_difficulty(value, settings);
         if (key == "last_level_dir") read_directory_setting(value, settings);
@@ -216,6 +235,10 @@ static bool write_settings_locked(const LoaderSettings& settings) {
         settings.english ? "en" : "zh", settings.light_theme ? "light" : "dark",
         flag(settings.no_fail), flag(settings.autoplay), settings.difficulty,
         flag(settings.show_only_levels), flag(settings.logging), directory.c_str()) >= 0;
+    if (written) written = fprintf(file,
+        "log_kb=\"%d\"\nwindow=\"%.8f %.8f %.8f %.8f\"\nbutton=\"%.8f %.8f %d\"\n",
+        settings.log_kb,settings.win_x,settings.win_y,settings.win_w,settings.win_h,
+        settings.button_x,settings.button_y,settings.button_edge) >= 0;
     if (fclose(file) != 0) written = false;
     if (!written || rename(temporary.c_str(), path.c_str()) != 0) {
         unlink(temporary.c_str());
@@ -250,14 +273,13 @@ static void load_settings_locked() {
 
 static bool save_settings_locked(const LoaderSettings& settings) {
     if (!write_settings_locked(settings)) return false;
-    if (g_settings.logging != settings.logging) {
-        if (g_log_file) {
-            fclose(g_log_file);
-            g_log_file = nullptr;
-        }
-        g_log_tried = false;
+    bool resized = g_settings.log_kb != settings.log_kb;
+    if (resized || g_settings.logging != settings.logging) {
+        g_log_window.reset();
+        g_log_open = false;
     }
     g_settings = settings;
+    if (resized) log_file_open();
     return true;
 }
 
@@ -302,17 +324,18 @@ void log_line(int level, const char* fmt, ...) {
                         level == LOG_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
                         TAG, "%s", msg);
 
-    if (!g_log_file) log_file_open();
-    if (g_log_file) {
+    if (!g_log_open) log_file_open();
+    if (g_log_open) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         struct tm tmv;
         localtime_r(&ts.tv_sec, &tmv);
         char stamp[32];
         strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
-        fprintf(g_log_file, "[%s.%03ld] [%s] %s\n", stamp, ts.tv_nsec / 1000000,
+        char record[1100];
+        snprintf(record, sizeof(record), "[%s.%03ld] [%s] %s", stamp, ts.tv_nsec / 1000000,
                 level == LOG_ERROR ? "E" : level == LOG_WARN ? "W" : "I", msg);
-        fflush(g_log_file);
+        if (!g_log_window.append(record)) g_log_open = false;
     }
 }
 
@@ -333,14 +356,12 @@ void log_error(const char* fmt, ...) {
 
 void log_clear() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) {
-        fclose(g_log_file);
-        g_log_file = nullptr;
-    }
-    g_log_tried = false;
+    g_log_window.reset();
+    g_log_open = false;
     char path[700];
     snprintf(path, sizeof(path), "%s/log/adofailoader.log", get_data_dir());
     remove(path);
+    remove((std::string(path) + ".tmp").c_str());
 }
 
 static uint64_t g_found_base = 0;

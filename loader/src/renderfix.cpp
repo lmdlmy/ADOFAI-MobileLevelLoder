@@ -96,12 +96,11 @@ static bool guard_overload(Il2CppClass* klass, int argc) {
     const MethodInfo* m = il2cpp.class_get_method_from_name(klass, "GetTemporary", argc);
     void* code = method_entry(m);
     if (!code) return false;
-    void* trampoline = hook_install(code, (void*)&thunk<SLOT>);
+    void* trampoline = hook_publish(code, (void*)&thunk<SLOT>, &g_orig[SLOT]);
     if (!trampoline) {
         LOGW("renderfix: cannot hook GetTemporary/%d", argc);
         return false;
     }
-    g_orig[SLOT] = (pfn_generic)trampoline;
     LOGI("renderfix: guarded RenderTexture.GetTemporary/%d @ %p", argc, code);
     return true;
 }

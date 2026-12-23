@@ -1,3 +1,5 @@
+#include "storage_access.hpp"
+#include "bindings.hpp"
 #include "overlay.hpp"
 #include "input.hpp"
 #include "util.hpp"
@@ -19,6 +21,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <limits.h>
 
 // ------------------------------------------------------------------ i18n
@@ -333,8 +336,16 @@ static void set_status(int kind, const char* zh, const char* en) {
 
 // -------------------------------------------------------------- settings
 
+static ImVec2 layout_screen, saved_pos, saved_size;
+static int log_kb = 200;
+
 static void load_settings() {
     const auto settings = loader_read_settings();
+    layout_screen = ImVec2(0,0);
+    saved_pos = ImVec2(settings.win_x,settings.win_y);
+    saved_size = ImVec2(settings.win_w,settings.win_h);
+    log_kb = settings.log_kb;
+    input_restore_button(settings.button_x,settings.button_y,ButtonEdge(settings.button_edge));
     g_lang = settings.english ? LANG_EN : LANG_ZH;
     g_theme = settings.light_theme ? THEME_LIGHT : THEME_DARK;
     g_last_level_dir = settings.last_level_dir;
@@ -787,10 +798,16 @@ static void draw_game_page(DebugMenuStatus debug_menu) {
         game_set_no_fail(g_nofail_setting);
         save_settings();
     }
+    const bool can_auto = binding::RDC_get_auto && binding::RDC_set_auto;
+    ImGui::BeginDisabled(!can_auto);
     if (ToggleSwitch(S("自制谱面自动播放", "Custom level autoplay"), &g_custom_autoplay)) {
         game_set_custom_autoplay(g_custom_autoplay);
         save_settings();
     }
+    ImGui::EndDisabled();
+    if (!can_auto) ImGui::TextDisabled("%s", S("当前版本不支持自动播放", "Autoplay unavailable"));
+    if (profile::active == profile::Build::Unknown)
+        ImGui::TextDisabled("%s", S("动态适配模式", "Dynamic compatibility mode"));
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -871,7 +888,7 @@ struct ListTouch {
     }
 };
 
-static void draw_settings_controls(bool allow_tap) {
+static void draw_settings_controls(bool allow_tap, ListTouch& touch) {
     ImGui::Text("%s", S("语言 / Language", "Language"));
     ImGui::Spacing();
     if (ImGui::Selectable(S("中文", "Chinese"), g_lang == LANG_ZH) && allow_tap) {
@@ -920,6 +937,16 @@ static void draw_settings_controls(bool allow_tap) {
     if (ToggleSwitch(S("启用日志", "Enable logging"), &logging, allow_tap)) {
         log_setting_failed = !log_set_enabled(logging);
     }
+    ImGui::TextUnformatted(S("日志文件上限", "Log file limit"));
+    ImGui::SetNextItemWidth(-1);
+    ImGui::SliderInt("##log-size", &log_kb, 10, 200, "%d KB", ImGuiSliderFlags_NoInput);
+    if (ImGui::IsItemActive()) touch.down = false;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        auto cfg = loader_read_settings();
+        cfg.log_kb = log_kb;
+        log_setting_failed = !loader_save_settings(cfg);
+        if (log_setting_failed) log_kb = loader_read_settings().log_kb;
+    }
     if (log_setting_failed) {
         ImGui::TextWrapped("%s", S("无法保存日志设置", "Could not save the logging setting"));
     }
@@ -939,7 +966,7 @@ static void draw_settings_page() {
     static ListTouch touch;
     if (ImGui::BeginChild("##settings-scroll", ImVec2(0, 0))) {
         touch.update();
-        draw_settings_controls(!touch.dragged && !g_cancelled_touch);
+        draw_settings_controls(!touch.dragged && !g_cancelled_touch, touch);
     }
     ImGui::EndChild();
 }
@@ -1146,19 +1173,40 @@ static void draw_browser_toolbar() {
     ImGui::SameLine(menu_x, 0.0f);
     if (ImGui::Button("…##locations", ImVec2(menu_width, 0.0f))) ImGui::OpenPopup("##browser-menu");
 
+    const auto anchor = ImGui::GetItemRectMax();
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float gap = 5.0f*g_scale;
+    const float width = std::min(320.f*g_scale,display.x-2*gap);
+    const float left = std::clamp(anchor.x-width,gap,display.x-width-gap);
+    const float top = anchor.y+gap;
+    const float available = display.y-top-gap;
+    const bool below = available >= 3*ImGui::GetFrameHeight();
+    ImGui::SetNextWindowPos(ImVec2(left,below ? top : ImGui::GetItemRectMin().y-gap),
+                            ImGuiCond_Always, ImVec2(0,below ? 0.f : 1.f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width,0),
+        ImVec2(width,below ? available : ImGui::GetItemRectMin().y-2*gap));
     bool delete_selected = false;
     if (ImGui::BeginPopup("##browser-menu")) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 240.0f * g_scale);
+        ImGui::PushTextWrapPos(0);
         ImGui::TextDisabled("%s", g_cwd.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Separator();
-        if (ImGui::MenuItem(S("内部存储", "Internal storage"))) set_cwd(kSharedStorage);
-        if (ImGui::MenuItem("Download")) set_cwd(std::string(kSharedStorage) + "Download/");
-        if (ImGui::MenuItem(S("游戏数据目录", "Game data"))) set_cwd(g_default_dir);
-        if (ImGui::MenuItem(S("刷新列表", "Refresh"))) scan_dir();
+        const float col = (ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
+        const ImVec2 cell(col,ImGui::GetFrameHeight()*1.12f);
+        auto action = [](const char* label, ImVec2 size) {
+            if (!ImGui::Button(label,size)) return false;
+            ImGui::CloseCurrentPopup();
+            return true;
+        };
+        if (action(S("内部存储","Internal storage"),cell)) set_cwd(kSharedStorage);
+        ImGui::SameLine();
+        if (action("Download",cell)) set_cwd(std::string(kSharedStorage)+"Download/");
+        if (action(S("游戏数据目录","Game data"),cell)) set_cwd(g_default_dir);
+        ImGui::SameLine();
+        if (action(S("刷新列表","Refresh"),cell)) scan_dir();
         if (g_selected >= 0 && g_selected < (int)g_entries.size()) {
             ImGui::Separator();
-            delete_selected = ImGui::MenuItem(S("删除所选内容", "Delete selected"));
+            delete_selected = action(S("删除所选内容","Delete selected"),ImVec2(-1,cell.y));
         }
         ImGui::EndPopup();
     }
@@ -1257,7 +1305,54 @@ static int draw_browser_list() {
     return kNoSelection;
 }
 
+static storage::State access_state = storage::State::Unavailable;
+static bool asked_this_process = false;
+static bool settings_failed = false;
+
+// Render callbacks resume when the user returns from Settings. Poll only
+// while browsing and never launch a second automatic request on denial.
+static void check_storage(bool opening) {
+    using namespace std::chrono;
+    static steady_clock::time_point next;
+    auto now = steady_clock::now();
+    if (!opening && now < next) return;
+    next = now + seconds(2);
+    const auto previous = access_state;
+    access_state = storage::check();
+    if (opening || previous != access_state) {
+        const char* name = "unavailable";
+        switch (access_state) {
+            case storage::State::Granted: name = "granted"; break;
+            case storage::State::Denied: name = "denied"; break;
+            case storage::State::MissingDeclaration: name = "missing-manifest"; break;
+            case storage::State::Legacy: name = "legacy"; break;
+            default: break;
+        }
+        LOGI("storage: all-files access=%s",name);
+    }
+    if (!opening && previous != access_state &&
+        (previous == storage::State::Granted || access_state == storage::State::Granted)) {
+        if (!open_directory(g_cwd)) restore_browser_directory();
+    }
+    if (access_state == storage::State::Denied && !asked_this_process) {
+        asked_this_process = true;
+        settings_failed = !storage::request();
+    }
+}
+
 static void draw_file_browser() {
+    check_storage(false);
+    if (access_state == storage::State::Denied || access_state == storage::State::Unavailable) {
+        if (ImGui::Button(S("申请所有文件访问权限", "Allow all files access"))) {
+            asked_this_process = true;
+            settings_failed = !storage::request();
+        }
+        if (settings_failed)
+            ImGui::TextWrapped("%s", S("请在系统设置中手动开启所有文件访问权限", "Enable all files access in Android Settings."));
+    } else if (access_state == storage::State::MissingDeclaration) {
+        ImGui::TextWrapped("%s", S("主 APK 未声明 MANAGE_EXTERNAL_STORAGE，仍可浏览可访问的目录。",
+                                   "Base APK lacks MANAGE_EXTERNAL_STORAGE. Accessible folders remain available."));
+    }
     draw_browser_toolbar();
     if (g_status[0]) {
         const ImVec4 color = g_status_kind == 2 ? ImVec4(0.95f, 0.45f, 0.35f, 1.0f)
@@ -1334,17 +1429,35 @@ static void draw_overlay(float w, float h, DebugMenuStatus debug_menu) {
         return;
     }
 
-    // First use starts in the center; ImGui owns subsequent movement and
-    // resizing. Width/height limits keep the toolbar and title reachable.
-    ImGui::SetNextWindowSize(ImVec2(w * 0.5f, h * 0.80f), ImGuiCond_Once);
-    ImGui::SetNextWindowPos(ImVec2(w * 0.5f, h * 0.5f), ImGuiCond_Once, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(
-        ImVec2(std::min(w * 0.5f, 235.0f * g_scale), std::min(h * 0.55f, 210.0f * g_scale)),
-        ImVec2(w, h));
+    const ImVec2 minimum(std::min(w*0.5f,235.f*g_scale),std::min(h*0.55f,210.f*g_scale));
+    if (layout_screen.x!=w || layout_screen.y!=h) {
+        layout_screen = ImVec2(w,h);
+        ImVec2 size(std::clamp(saved_size.x*w,minimum.x,w),std::clamp(saved_size.y*h,minimum.y,h));
+        ImGui::SetNextWindowSize(size);
+        ImGui::SetNextWindowPos(ImVec2(std::clamp(saved_pos.x*w,0.f,w-size.x),
+                                       std::clamp(saved_pos.y*h,0.f,h-size.y)));
+    }
+    ImGui::SetNextWindowSizeConstraints(minimum, ImVec2(w,h));
     bool open_state = g_open;
     const bool visible = ImGui::Begin(S("谱面加载器###loader", "Level Loader###loader"),
                                       &open_state, ImGuiWindowFlags_NoCollapse |
                                       ImGuiWindowFlags_NoSavedSettings);
+    if (visible && !ImGui::IsMouseDown(0) && w>0 && h>0) {
+        const auto size = ImGui::GetWindowSize();
+        const auto pos = ImGui::GetWindowPos();
+        ImVec2 safe(std::clamp(pos.x,0.f,std::max(0.f,w-size.x)),
+                    std::clamp(pos.y,0.f,std::max(0.f,h-size.y)));
+        if (safe.x!=pos.x || safe.y!=pos.y) ImGui::SetWindowPos(safe);
+        if (std::abs(safe.x-saved_pos.x*w)>=1.f || std::abs(safe.y-saved_pos.y*h)>=1.f ||
+            std::abs(size.x-saved_size.x*w)>=1.f || std::abs(size.y-saved_size.y*h)>=1.f) {
+            saved_pos = ImVec2(safe.x/w,safe.y/h);
+            saved_size = ImVec2(size.x/w,size.y/h);
+            auto cfg = loader_read_settings();
+            cfg.win_x=saved_pos.x; cfg.win_y=saved_pos.y;
+            cfg.win_w=saved_size.x; cfg.win_h=saved_size.y;
+            if (!loader_save_settings(cfg)) LOGW("overlay: cannot save window layout");
+        }
+    }
     if (!open_state) {
         g_open = false;
         input_set_ui_open(false);
@@ -1418,12 +1531,21 @@ void overlay_render_frame(int fb_w, int fb_h) {
     io.DisplaySize = ImVec2((float)fb_w, (float)fb_h);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
 
+    float bx,by;
+    ButtonEdge edge;
+    if (input_take_button_change(bx,by,edge)) {
+        auto cfg = loader_read_settings();
+        cfg.button_x=bx; cfg.button_y=by; cfg.button_edge=int(edge);
+        if (!loader_save_settings(cfg)) LOGW("overlay: cannot save floating button");
+    }
+
     // open via floating button tap (detected on the game thread)
     if (input_button_tapped() && !g_open) {
         g_open = true;
         g_page = 0;
         input_set_ui_open(true);
         input_queue_pause_toggle_for_overlay();
+        check_storage(true);
         restore_browser_directory();
     }
 

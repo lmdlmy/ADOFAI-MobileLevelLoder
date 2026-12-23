@@ -1,3 +1,6 @@
+#include "storage_access.hpp"
+#include "bindings.hpp"
+#include "build_profile.hpp"
 #include "util.hpp"
 #include "il2cpp.hpp"
 #include "game.hpp"
@@ -9,15 +12,8 @@
 #include <dlfcn.h>
 #include <string.h>
 
-// Worker: waits for the game's il2cpp runtime, resolves the API and installs
-// the render + input hooks. JNI_OnLoad runs very early (dex-injected
-// System.loadLibrary), long before Unity finishes booting.
-//
-// IMPORTANT: this thread must NOT call any il2cpp API function — the il2cpp
-// runtime is not initialized yet and calling e.g. il2cpp_thread_attach or
-// domain lookups here crashes the process. Only dlsym (symbol resolution)
-// and code patching are done here; all il2cpp calls are lazy, executed on
-// the game main thread from the input hook (by then the runtime is up).
+// The EGL callback only signals frame progress. Never run metadata lookups
+// on the GL thread, and never rely on an Input callback to discover Input.
 static void* bootstrap_thread(void*) {
     // 1) wait for libil2cpp.so
     for (int i = 0; i < 2000; i++) {
@@ -28,25 +24,61 @@ static void* bootstrap_thread(void*) {
     if (!g_il2cpp_base) { LOGE("bootstrap: libil2cpp.so never loaded"); return nullptr; }
     LOGI("bootstrap: libil2cpp.so @ 0x%llx", (unsigned long long)g_il2cpp_base);
 
-    // 2) resolve il2cpp API symbols (dlsym only, no calls into il2cpp)
-    for (int i = 0; i < 1000 && !il2cpp_resolve(); i++) usleep(20 * 1000);
-    if (!il2cpp_resolve()) { LOGE("bootstrap: il2cpp API missing"); return nullptr; }
+    profile::active = profile::detect(reinterpret_cast<const void*>(g_il2cpp_base));
+    LOGI("bootstrap: arm64 profile %s", profile::active == profile::Build::V341 ? "3.4.1" :
+         profile::active == profile::Build::V331 ? "3.3.1" : "dynamic");
+    if (!render_install_egl_hook()) return nullptr;
+    for (int i=0; i<2000 && !render_has_frames(); ++i) usleep(20000);
+    if (!render_has_frames() || !il2cpp_resolve()) {
+        LOGE("bootstrap: no EGL frames or missing IL2CPP exports");
+        return nullptr;
+    }
 
-    // 3) install input hooks (touch funnel) and the EGL render hook.
-    //    Game bindings (GCS/scrController) init lazily on the main thread.
-    input_hooks_install();
-    render_install_egl_hook();
-    // Load-level pipeline hooks force the custom-level branch and guard the
-    // game's internal-level path split from crashing on our file paths.
-    game_install_load_level_hooks();
-
-    LOGI("bootstrap: done (game bindings init lazily on first input poll)");
+    auto corlib = reinterpret_cast<const Il2CppImage* (*)()>(
+        dlsym(il2cpp_lib_handle(), "il2cpp_get_corlib"));
+    auto detach = reinterpret_cast<void (*)(Il2CppObject*)>(
+        dlsym(il2cpp_lib_handle(), "il2cpp_thread_detach"));
+    if (!corlib || !detach) {
+        LOGE("bootstrap: runtime lifecycle exports missing");
+        return nullptr;
+    }
+    Il2CppDomain* domain = nullptr;
+    for (int i=0; i<1000 && !domain; ++i) {
+        if (corlib()) domain = il2cpp.domain_get();
+        if (!domain) usleep(20000);
+    }
+    auto* thread = domain ? il2cpp.thread_attach(domain) : nullptr;
+    if (!thread) {
+        LOGE("bootstrap: managed runtime not ready");
+        return nullptr;
+    }
+    bool ready = false;
+    for (int i=0; i<200; ++i) {
+        if (il2cpp_find_class("Assembly-CSharp","","scrController") &&
+            il2cpp_find_class("UnityEngine.InputLegacyModule","UnityEngine","Input")) {
+            ready = binding::resolve() && game_prepare_bindings();
+            break;
+        }
+        usleep(50000);
+    }
+    detach(thread);
+    if (!ready) {
+        LOGE("bootstrap: compatibility check failed, overlay disabled");
+        return nullptr;
+    }
+    if (!game_install_load_level_hooks() || !input_hooks_install()) {
+        LOGE("bootstrap: essential hooks unavailable, overlay disabled");
+        return nullptr;
+    }
+    binding::charts.store(true);
+    LOGI("bootstrap: chart loader ready, autoplay=%d texturePatch=%d",
+         int(binding::RDC_get_auto && binding::RDC_set_auto), int(binding::LoadTexture_exists_fail != 0));
     return nullptr;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
-    (void)vm; (void)reserved;
-    LOGI("JNI_OnLoad: ADoFai Mobile Level Loader v1.1.10.1 (screen lookup fix, page size %d)", getpagesize());
+    storage::init(vm); (void)reserved;
+    LOGI("JNI_OnLoad: ADoFai Mobile Level Loader (runtime bindings, page size %d)", getpagesize());
     // Coexistence note: if the original example libTool.so is also loaded,
     // we isolate our rendering to Unity's main GL context only (see
     // render.cpp) so the two tools can run side by side.

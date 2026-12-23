@@ -47,3 +47,6 @@ void input_queue_resume_overlay_pause();
 void input_test_set_orig(void* touchcount, void* gettouch, void* mb, void* mbd,
                          void* mbu, void* mousepos, void* gettouches);
 #endif
+
+void input_restore_button(float x, float y, ButtonEdge edge);
+bool input_take_button_change(float& x, float& y, ButtonEdge& edge);
