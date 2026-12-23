@@ -23,6 +23,8 @@ extern "C" void hk_GetTouch_asm(void);
 static std::atomic<bool> g_ui_open{false};
 static std::atomic<bool> g_button_tapped{false};
 static FloatingButtonLayout g_btn{};
+static bool button_changed = false;
+static float saved_x = -1, saved_y = -1;
 static std::mutex g_btn_mutex;
 static float g_display_w = 0.0f, g_display_h = 0.0f;
 
@@ -128,6 +130,9 @@ static void finish_button_gesture(bool cancelled) {
         if (*nearest <= std::min(g_display_w, g_display_h) * 0.10f) {
             dock_button(edges[nearest - distances]);
         }
+        saved_x = std::clamp(g_btn.x / std::max(1.f,g_display_w-g_btn.width),0.f,1.f);
+        saved_y = std::clamp(g_btn.y / std::max(1.f,g_display_h-g_btn.height),0.f,1.f);
+        button_changed = true;
     } else if (!cancelled) {
         g_button_tapped.store(true);
     }
@@ -344,6 +349,21 @@ bool input_hooks_install() {
     return ok;
 }
 
+void input_restore_button(float x, float y, ButtonEdge edge) {
+    std::lock_guard<std::mutex> lock(g_btn_mutex);
+    if (button_changed || x<0 || y<0) return;
+    saved_x=x; saved_y=y; g_btn.edge=edge;
+    g_display_w=g_display_h=0;
+}
+
+bool input_take_button_change(float& x, float& y, ButtonEdge& edge) {
+    std::lock_guard<std::mutex> lock(g_btn_mutex);
+    if (!button_changed) return false;
+    x=saved_x; y=saved_y; edge=g_btn.edge;
+    button_changed=false;
+    return true;
+}
+
 FloatingButtonLayout input_layout_button(float display_w, float display_h, float width, float height) {
     std::lock_guard<std::mutex> lock(g_btn_mutex);
     width = std::min(width, display_w);
@@ -351,8 +371,8 @@ FloatingButtonLayout input_layout_button(float display_w, float display_h, float
     if (g_display_w == display_w && g_display_h == display_h &&
         g_btn.width == width && g_btn.height == height) return g_btn;
 
-    const float x = g_display_w > 0 ? g_btn.x * display_w / g_display_w : 10.0f;
-    const float y = g_display_h > 0 ? g_btn.y * display_h / g_display_h : 10.0f;
+    const float x = saved_x >= 0 ? saved_x * (display_w-width) : 10.0f;
+    const float y = saved_y >= 0 ? saved_y * (display_h-height) : 10.0f;
     g_display_w = display_w;
     g_display_h = display_h;
     g_btn.width = width;

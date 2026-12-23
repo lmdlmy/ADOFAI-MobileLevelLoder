@@ -1,43 +1,34 @@
 #include "../src/log_window.hpp"
 #include <cassert>
 #include <fstream>
-#include <vector>
 #include <cstdlib>
-static std::vector<std::string> read_lines(const std::string& path) {
-    std::ifstream input(path);
-    std::vector<std::string> rows;
-    for (std::string line; std::getline(input,line);) rows.push_back(line);
-    return rows;
+#include <iterator>
+static std::string contents(const std::string& path) {
+    std::ifstream f(path);
+    return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
 }
 int main() {
-    char dir[] = "/tmp/loader-log-XXXXXX";
+    char dir[]="/tmp/loader-log-XXXXXX";
     assert(mkdtemp(dir));
-    std::string path = std::string(dir)+"/adofailoader.log";
+    std::string path=std::string(dir)+"/adofailoader.log";
     LogWindow w;
     assert(w.open(path));
-    for (int i=1;i<=1000;++i) assert(w.append(std::to_string(i)));
-    assert(read_lines(path).size()==1000);
-    assert(w.append("1001"));
-    auto rows = read_lines(path);
-    assert(rows.size()==1000 && rows.front()=="2" && rows.back()=="1001");
+    for (int i=0;i<2048;++i) assert(w.append(std::string(99,'a')));
+    auto text=contents(path);
+    assert(text.size()==200*1024);
+    assert(w.append("new"));
+    assert(contents(path)==text.substr(100)+"new\n");
+    assert(w.open(path,10));
+    text=contents(path);
+    assert(text.size()==10204 && text.substr(text.size()-4)=="new\n");
+    assert(w.open(path,10) && contents(path)==text);
+    { std::ofstream old(path); old<<std::string(300000,'x')<<"\n中文\npartial"; }
     assert(w.open(path));
-    for (int i=1002;i<=2500;++i) assert(w.append(std::to_string(i)));
-    rows=read_lines(path);
-    assert(rows.size()==1000);
-    for (int i=0;i<1000;++i) assert(rows[i]==std::to_string(1501+i));
-    {
-        std::ofstream old(path);
-        for (int i=0;i<6000;++i) old << "old " << i << '\n';
-        old << "partial";
-    }
-    assert(w.open(path));
-    rows=read_lines(path);
-    assert(rows.size()==1000 && rows.front()=="old 5001" && rows.back()=="partial");
+    assert(contents(path)=="中文\npartial\n");
+    assert(w.append("a\nb"));
+    assert(contents(path)=="中文\npartial\na b\n");
     w.reset();
-    assert(!unlink(path.c_str()));
-    assert(w.open(path) && w.append("a\nb"));
-    assert(read_lines(path)==std::vector<std::string>{"a b"});
     unlink(path.c_str());
     rmdir(dir);
-    puts("log window tests passed");
+    puts("200 KB, >1000 records, shrink, reopen and UTF-8 passed");
 }
