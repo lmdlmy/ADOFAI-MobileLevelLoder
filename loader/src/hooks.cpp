@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <mutex>
 
 // ---------------------------------------------------------------- helpers
 
@@ -110,7 +111,7 @@ static uint64_t page_ceil(uint64_t address) {
 }
 
 static size_t trampoline_map_size() {
-    return page_size() > 0x2000 ? page_size() : 0x2000;
+    return page_size();
 }
 
 // Find a free page near `target` (within +-100MB), preferring the closest.
@@ -182,11 +183,54 @@ void* hook_install(void* target, void* handler) {
     return hook_publish(target, handler, nullptr);
 }
 
+// Each hook owns 16 bytes for the veneer and 8 for the trampoline.
+// Keep slots cache-line aligned. Published slots live for the process lifetime.
+// The next slot is committed only after a successful installation.
+namespace {
+constexpr size_t slot_size = 64;
+constexpr size_t trampoline_offset = 32;
+static_assert(trampoline_offset >= 16 && trampoline_offset + 8 <= slot_size);
+struct HookPage {
+    uint8_t* base;
+    size_t used;
+    uint8_t* candidate(uint64_t target) const {
+        if (!base || used + slot_size > trampoline_map_size()) return nullptr;
+        auto* slot = base + used;
+        if (!enc_b(0x14000000, uint64_t(slot), target) ||
+            !enc_b(0x14000000, target + 4, uint64_t(slot + trampoline_offset + 4)))
+            return nullptr;
+        return slot;
+    }
+};
+std::mutex install_lock;
+HookPage pages[64]{};
+
+HookPage* reserve_page(uint64_t target) {
+    HookPage* empty = nullptr;
+    for (auto& page : pages) {
+        if (page.candidate(target)) return &page;
+        if (!page.base && !empty) empty = &page;
+    }
+    if (!empty) return nullptr;
+    empty->base = static_cast<uint8_t*>(alloc_near_page(target));
+    if (!empty->base) return nullptr;
+    if (!empty->candidate(target)) {
+        munmap(empty->base, trampoline_map_size());
+        empty->base = nullptr;
+        return nullptr;
+    }
+    LOGI("hook: shared page %p (%zu slots)", empty->base, trampoline_map_size()/slot_size);
+    return empty;
+}
+}
+
 void* hook_publish(void* target, void* handler, void* original_slot) {
-    if (!target || !handler) return nullptr;
+    if (!target || !handler || (uintptr_t(target) & 3)) return nullptr;
     uint64_t t = (uint64_t)target;
 
-    void* np = alloc_near_page(t);
+    std::lock_guard<std::mutex> lock(install_lock);
+    auto* pool = reserve_page(t);
+    auto* np = pool ? pool->candidate(t) : nullptr;
     if (!np) { LOGE("hook: no near page for %p", target); return nullptr; }
 
     // veneer at np+0: LDR X16,#8 ; BR X16 ; .quad handler
@@ -195,7 +239,7 @@ void* hook_publish(void* target, void* handler, void* original_slot) {
     write64((uint8_t*)np + 8, (uint64_t)handler);
     __builtin___clear_cache((char*)np, (char*)np + 16);
 
-    uint8_t* tramp = (uint8_t*)np + 0x100;
+    uint8_t* tramp = np + trampoline_offset;
     uint32_t insn0 = read32(target);
 
     const uint64_t page = page_floor(t);
@@ -203,7 +247,6 @@ void* hook_publish(void* target, void* handler, void* original_slot) {
 
     if (mprotect((void*)page, length, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         LOGE("hook: mprotect failed %p", (void*)page);
-        munmap(np, trampoline_map_size());
         return nullptr;
     }
 
@@ -214,11 +257,11 @@ void* hook_publish(void* target, void* handler, void* original_slot) {
     if (!jump || !back || (t & 3) ||
         !relocate_one(insn0, t, tramp, uint64_t(tramp))) {
         mprotect((void*)page, length, PROT_READ | PROT_EXEC);
-        munmap(np, trampoline_map_size());
         return nullptr;
     }
     write32(tramp + 4, back);
     __builtin___clear_cache((char*)tramp, (char*)tramp + 8);
+    pool->used += slot_size;
     if (original_slot) memcpy(original_slot, &tramp, sizeof(tramp));
     __atomic_store_n(static_cast<uint32_t*>(target), jump, __ATOMIC_RELEASE);
     __builtin___clear_cache((char*)target, (char*)target + 4);
