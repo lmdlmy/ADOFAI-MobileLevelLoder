@@ -1279,6 +1279,17 @@ static void check_storage(bool opening) {
     next = now + seconds(2);
     const auto previous = access_state;
     access_state = storage::check();
+    if (opening || previous != access_state) {
+        const char* name = "unavailable";
+        switch (access_state) {
+            case storage::State::Granted: name = "granted"; break;
+            case storage::State::Denied: name = "denied"; break;
+            case storage::State::MissingDeclaration: name = "missing-manifest"; break;
+            case storage::State::Legacy: name = "legacy"; break;
+            default: break;
+        }
+        LOGI("storage: all-files access=%s",name);
+    }
     if (!opening && previous != access_state &&
         (previous == storage::State::Granted || access_state == storage::State::Granted)) {
         if (!open_directory(g_cwd)) restore_browser_directory();

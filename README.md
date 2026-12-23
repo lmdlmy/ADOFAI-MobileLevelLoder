@@ -57,6 +57,8 @@ python gamelibs/3.4.1/arm64-v8a/restore.py
 
 开启日志后，adofailoader.log 按时间顺序保留最近 1,000 条记录。首次写入时自动裁剪旧日志，满额后每新增一条淘汰最早一条。关闭再开启或重启游戏会延续已有记录。清理日志会重置计数。
 
+排查加载问题时搜索 `chart #请求号.尝试号`。请求号在每次启动时重新计数。日志中的 stage_ms 是单个调用耗时，since_request_ms 是距首次请求的时间，重试时包含前一次游玩时间。嵌套阶段耗时不能累加。result 为游戏 LoadResult 原始值，-1 表示该调用没有提供状态码。hooks 汇总显示可选功能安装结果，compat: fallback 标识使用地址表的具体方法。storage 只在打开浏览器或权限变化时记录。
+
 ## Android 11 及以上的文件权限
 
 在主 APK 的 AndroidManifest.xml 中，将下列声明放在 manifest 内、application 外。已有该声明时不必重复添加。仅替换 arm64 分包中的 so 无法增加清单权限。

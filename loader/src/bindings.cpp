@@ -133,7 +133,12 @@ bool resolve() {
             LOGW("compat: %s.%s differs from table, using metadata",spec.klass,spec.name);
         }
         if (p) ++dynamic;
-        else if (fixed) { p = fixed; ++fallback; }
+        else if (fixed) {
+            p = fixed;
+            ++fallback;
+            LOGW("compat: fallback %s.%s RVA=0x%llx",spec.klass,spec.name,
+                 (unsigned long long)(fixed-g_il2cpp_base));
+        }
         if (p) {
             for (auto& prev : methods) {
                 if (&prev == &spec) break;

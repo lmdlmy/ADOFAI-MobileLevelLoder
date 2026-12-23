@@ -17,6 +17,22 @@ static uint64_t monotonic_ms() {
 }
 
 
+// Chart commands and scene callbacks run on UnityMain. Retries retain
+// the request number and increment the play attempt.
+static unsigned request_seq, active_request, attempt;
+static uint64_t requested_ms;
+static bool key_reported;
+
+static void report_stage(const char* stage, uint64_t start, bool ok, const void* status) {
+    int32_t result = -1;
+    if (status) memcpy(&result, status, sizeof(result));
+    const auto now = monotonic_ms();
+    log_line(ok ? LOG_INFO : LOG_ERROR,
+             "chart #%u.%u %s ok=%d result=%d stage_ms=%llu since_request_ms=%llu",
+             active_request, attempt, stage, int(ok), result,
+             (unsigned long long)(now-start), (unsigned long long)(now-requested_ms));
+}
+
 uint64_t g_il2cpp_base = 0;
 
 typedef void* (*pfn_get_controller)(void);
@@ -131,17 +147,21 @@ static void set_string_field(FieldInfo* field, Il2CppString* value) {
 }
 
 bool game_load_level(const char* level_path) {
-    if (!game_init()) { LOGE("game: chart loading unavailable"); return false; }
+    const unsigned id = ++request_seq;
+    const auto start = monotonic_ms();
+    if (!game_init()) { LOGE("chart #%u unavailable", id); return false; }
     if (profile::active != profile::Build::Unknown) renderfix_install();   // in case the first attempt ran before the class existed
-    if (!level_path || !level_path[0]) return false;
+    if (!level_path || !level_path[0]) { LOGE("chart #%u empty path",id); return false; }
+    const char* leaf = strrchr(level_path, '/');
+    LOGI("chart #%u request file=%s", id, leaf ? leaf+1 : level_path);
 
     void* controller = fn_get_controller();
-    if (!controller) { LOGE("game: no scrController instance"); return false; }
+    if (!controller) { LOGE("chart #%u no scrController instance", id); return false; }
 
     Il2CppString* path = il2cpp.string_new(level_path);
     Il2CppString* scene = il2cpp.string_new("scnGame");
     if (!path || !scene) {
-        LOGE("game: could not allocate level path or scene name");
+        LOGE("chart #%u cannot allocate path or scene name",id);
         return false;
     }
 
@@ -163,9 +183,13 @@ bool game_load_level(const char* level_path) {
     // void LoadCustomLevel(this, string path, string id, bool fromBundle)):
     // the bool goes in w3, no boxing needed. (il2cpp_value_box proved
     // unreliable on this device/ROM.)
+    active_request = id;
+    requested_ms = start;
+    attempt = 0;
+    key_reported = false;
     g_loader_level_path.store(path);
     fn_load_custom(controller, path, nullptr, false);
-    LOGI("game: LoadCustomLevel('%s') issued", level_path);
+    LOGI("chart #%u LoadCustomLevel returned dispatch_ms=%llu", id, (unsigned long long)(monotonic_ms()-start));
     return true;
 }
 
@@ -200,7 +224,9 @@ static void set_native_autoplay(bool on) {
     } else if (g_autoplay_applied) {
         set_auto(g_previous_auto, nullptr);
     }
-    if (on != g_autoplay_applied) LOGI("game: custom autoplay %s", on ? "on" : "off");
+    if (on != g_autoplay_applied)
+        LOGI("chart #%u.%u autoplay=%s previous=%d", active_request,attempt,
+             on ? "on" : "restored",int(g_previous_auto));
     g_autoplay_applied = on;
 }
 
@@ -330,7 +356,8 @@ void game_apply_queued_options() {
         // load the mobile main menu directly (our own clean quit path)
         typedef void (*pfn_ls)(void*);
         ((pfn_ls)(binding::SceneManager_LS1))(il2cpp.string_new("scnMobileMenu"));
-        LOGI("game: quit to mobile menu issued");
+        LOGI("chart #%u quit to mobile menu issued",active_request);
+        active_request = 0;
     }
     if (g_queued_goto_menu_fwd) {
         g_queued_goto_menu_fwd = false;
@@ -342,7 +369,8 @@ void game_apply_queued_options() {
             il2cpp.field_static_set_value(fld_customLevelPaths, nullptr);
             set_string_field(fld_internalLevelName, nullptr);
         }
-        LOGI("game: deferred menu load (direct, no DOTween.KillAll)");
+        LOGI("chart #%u deferred menu load",active_request);
+        active_request = 0;
         ((void (*)(void*))(binding::SceneManager_LS1))(il2cpp.string_new("scnMobileMenu"));
     }
     if (g_debug_menu.load() == DebugMenuStatus::Pending) {
@@ -776,24 +804,39 @@ static void game_set_current_song_key(void* self) {
 }
 
 extern "C" bool hk_LoadAndPlayLevel_c(void* self, void* path) {
+    const bool trace = active_request && game_custom_pending();
+    const auto start = monotonic_ms();
+    if (trace) {
+        ++attempt;
+        LOGI("chart #%u.%u LoadAndPlayLevel begin autoplay_requested=%d", active_request,
+             attempt, int(g_autoplay_requested.load()));
+    }
     g_autoplay_custom_level = game_custom_pending() && fn_is_scn_game();
     // The controller resets RDC.auto while the scene starts. Apply it here
     // before scnGame.Play reads it, including when the player retries a level.
     set_native_autoplay(g_autoplay_custom_level && g_autoplay_requested.load());
     bool r = orig_loadandplay(self, game_fix_level_path(path));
+    if (trace) report_stage("LoadAndPlayLevel",start,r,nullptr);
     if (!r) end_custom_autoplay();
     game_set_current_song_key(self);
     return r;
 }
 
 extern "C" bool hk_LoadLevel_c(void* self, void* path, void* status) {
+    const bool trace = active_request && game_custom_pending();
+    const auto start = monotonic_ms();
     bool r = orig_scngame_loadlevel(self, game_fix_level_path(path), status);
+    if (trace) report_stage("scnGame.LoadLevel",start,r,status);
     game_set_current_song_key(self);
     return r;
 }
 
 extern "C" bool hk_LevelData_LoadLevel_c(void* self, void* path, void* status) {
-    return orig_leveldata_loadlevel(self, game_fix_level_path(path), status);
+    const bool trace = active_request && game_custom_pending();
+    const auto start = monotonic_ms();
+    bool ok = orig_leveldata_loadlevel(self, game_fix_level_path(path), status);
+    if (trace) report_stage("LevelData.LoadLevel",start,ok,status);
+    return ok;
 }
 
 extern "C" bool hk_get_isInternalLevel_c() {
@@ -875,7 +918,10 @@ static Il2CppString* hk_level_hash(void* self, const MethodInfo* method) {
             local_chart::make_key(path->chars, path->length, key);
             auto* result = il2cpp.string_new(key);
             if (result) {
-                LOGI("game: local chart key used for empty metadata");
+                if (!key_reported) {
+                    LOGI("chart #%u local chart key used for empty metadata",active_request);
+                    key_reported = true;
+                }
                 return result;
             }
         }
@@ -1000,6 +1046,9 @@ bool game_install_load_level_hooks() {
     bool ok = orig_loadandplay && orig_scngame_loadlevel && orig_leveldata_loadlevel &&
               orig_get_isinternal && orig_get_isdlclevel && orig_get_isbosslevel &&
               orig_get_isclsbosslevel && orig_ls1;
-    LOGI("game: load-level hooks %s", ok ? "ok" : "FAILED");
+    LOGI("hooks: chart=%d hash=%d lanterns=%d pause=%d autoStart=%d texture=%d sprite=%d rdFile=%d",
+         int(ok), int(!!orig_level_hash), int(!!orig_lanterns_setup), int(!!orig_pause_level_click),
+         int(!!orig_any_valid_input), int(!!orig_loadtexture), int(!!orig_loadsprite),
+         int(orig_rd_exists && orig_rd_readall));
     return ok;
 }
