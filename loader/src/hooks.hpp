@@ -2,11 +2,14 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Inline hook engine for AArch64.
-// Patches the first 4 instructions (16 bytes) of the target with:
-//   LDR X16, #8 ; BR X16 ; <absolute address of veneer>
-// The veneer jumps to the handler. A trampoline (relocated original
-// instructions + jump back) is returned as `orig`.
+// AArch64 live hooks replace one instruction. Use hook_bind for callbacks
+// that need the original immediately, including the first concurrent call.
+void* hook_publish(void* target, void* handler, void* original_slot);
+template<class Fn>
+bool hook_bind(Fn& original, void* target, void* handler) {
+    static_assert(sizeof(Fn) == sizeof(void*));
+    return hook_publish(target, handler, &original) != nullptr;
+}
 
 // Returns trampoline (callable original) or nullptr on failure.
 // On failure, reason is logged.

@@ -1,4 +1,4 @@
-#include "build_profile.hpp"
+#include "bindings.hpp"
 #include "game.hpp"
 #include "renderfix.hpp"
 #include "hooks.hpp"
@@ -15,12 +15,6 @@ static uint64_t monotonic_ms() {
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
-// arm64 RVAs in order 3.3.1, 3.4.1
-static constexpr profile::Rva RVA_scrController_get_instance = {0x25351AC, 0x2522928};   // public static scrController get_instance()
-static constexpr profile::Rva RVA_scrController_LoadCustomLevel = {0x2547B90, 0x253877C}; // void LoadCustomLevel(string levelPath, string levelId, bool fromBundle)
-static constexpr profile::Rva RVA_scrController_get_paused     = {0x253CEEC, 0x252E7D0};  // public bool get_paused()
-static constexpr profile::Rva RVA_scrController_TogglePauseGame= {0x2543B1C, 0x25350AC};  // public bool TogglePauseGame()
-static constexpr profile::Rva RVA_ADOBase_get_isScnGame        = {0x241FCAC, 0x241E988};  // public static bool get_isScnGame()
 
 uint64_t g_il2cpp_base = 0;
 
@@ -57,11 +51,11 @@ static void* scene_ref(const void* scene, FieldInfo* field) {
     return value;
 }
 
-static bool g_ready = false;
+static std::atomic<bool> g_ready{false};
 static bool g_paused_by_us = false;
 static std::atomic<Il2CppString*> g_loader_level_path{nullptr};
 
-static bool resolve_bindings() {
+bool game_prepare_bindings() {
     if (g_ready) return true;
     if (!il2cpp_resolve()) return false;
 
@@ -77,9 +71,20 @@ static bool resolve_bindings() {
     fld_sceneToLoad        = il2cpp.class_get_field_from_name(cls_gcs, "sceneToLoad");
     fld_useNoFail          = il2cpp.class_get_field_from_name(cls_gcs, "useNoFail");
     fld_difficulty         = il2cpp.class_get_field_from_name(cls_gcs, "difficulty");
-    if (!fld_customLevelIndex || !fld_customLevelPaths || !fld_internalLevelName ||
-        !fld_customLevelId || !fld_sceneToLoad)
+    using binding::field_matches;
+    if (!field_matches(fld_customLevelIndex,"System.Int32",true) ||
+        !field_matches(fld_customLevelPaths,"System.String[]",true) ||
+        !field_matches(fld_internalLevelName,"System.String",true) ||
+        !field_matches(fld_customLevelId,"System.String",true) ||
+        !field_matches(fld_sceneToLoad,"System.String",true)) {
+        LOGE("game: GCS chart fields incompatible");
         return false;
+    }
+    if (!field_matches(fld_useNoFail,"System.Boolean",true)) fld_useNoFail = nullptr;
+    if (profile::active == profile::Build::Unknown &&
+        !field_matches(fld_difficulty,"Difficulty",true) &&
+        !field_matches(fld_difficulty,"ADOFAI.Difficulty",true))
+        fld_difficulty = nullptr;
 
     auto* scene = il2cpp_find_class("Assembly-CSharp", "", "scnGame");
     if (!scene) return false;
@@ -87,21 +92,22 @@ static bool resolve_bindings() {
     scene_path = il2cpp.class_get_field_from_name(scene, "levelPath");
     scene_song_key = il2cpp.class_get_field_from_name(scene, "currentSongKey");
     controller_no_fail = il2cpp.class_get_field_from_name(ctrl, "noFail");
-    if (!scene_data || !scene_song_key) {
+    if (!field_matches(controller_no_fail,"System.Boolean",false)) controller_no_fail = nullptr;
+    if (!field_matches(scene_path,"System.String",false)) scene_path = nullptr;
+    if (!field_matches(scene_data,"ADOFAI.LevelData",false) ||
+        !field_matches(scene_song_key,"System.String",false)) {
         LOGE("game: required scnGame fields missing");
         return false;
     }
 
-    // MethodInfo lookup (verify presence), but we call by address.
-    const MethodInfo* m = il2cpp.class_get_method_from_name(ctrl, "get_instance", 0);
-    (void)m;
-    m_TogglePauseGame = il2cpp.class_get_method_from_name(ctrl, "TogglePauseGame", 0);
-    if (!m_TogglePauseGame) return false;
 
-    fn_get_controller = (pfn_get_controller)(g_il2cpp_base + RVA_scrController_get_instance);
-    fn_get_paused     = (pfn_get_paused)(g_il2cpp_base + RVA_scrController_get_paused);
-    fn_is_scn_game    = (pfn_is_scn_game)(g_il2cpp_base + RVA_ADOBase_get_isScnGame);
-    fn_load_custom    = (pfn_load_custom)(g_il2cpp_base + RVA_scrController_LoadCustomLevel);
+    m_TogglePauseGame = il2cpp.class_get_method_from_name(ctrl, "TogglePauseGame", 0);
+
+
+    fn_get_controller = (pfn_get_controller)(binding::scrController_get_instance);
+    fn_get_paused     = (pfn_get_paused)(binding::scrController_get_paused);
+    fn_is_scn_game    = (pfn_is_scn_game)(binding::ADOBase_get_isScnGame);
+    fn_load_custom    = (pfn_load_custom)(binding::scrController_LoadCustomLevel);
 
     g_ready = true;
     LOGI("game: bindings resolved (GCS=%p scrController=%p)", (void*)cls_gcs, (void*)ctrl);
@@ -109,18 +115,10 @@ static bool resolve_bindings() {
 }
 
 bool game_init() {
-    // Defensive render hooks are independent of the game bindings below, so
-    // they are installed (idempotent, throttled) even when a lookup fails.
-    renderfix_install();
-    if (g_ready) return true;
-    if (!g_il2cpp_base) {
-        g_il2cpp_base = find_module_base("libil2cpp.so");
-        if (!g_il2cpp_base) return false;
-    }
-    return resolve_bindings();
+    return game_ready();
 }
 
-bool game_ready() { return g_ready; }
+bool game_ready() { return binding::charts.load() && g_ready.load(); }
 
 static void set_int_field(FieldInfo* f, int32_t v) {
     il2cpp.field_static_set_value(f, &v);
@@ -132,8 +130,8 @@ static void set_string_field(FieldInfo* field, Il2CppString* value) {
 }
 
 bool game_load_level(const char* level_path) {
-    if (!game_init()) { LOGE("game: not ready"); return false; }
-    renderfix_install();   // in case the first attempt ran before the class existed
+    if (!game_init()) { LOGE("game: chart loading unavailable"); return false; }
+    if (profile::active != profile::Build::Unknown) renderfix_install();   // in case the first attempt ran before the class existed
     if (!level_path || !level_path[0]) return false;
 
     void* controller = fn_get_controller();
@@ -177,11 +175,6 @@ bool game_in_gameplay_scene() {
 
 // Native autoplay for custom levels. The render thread publishes only the
 // preference; the game thread owns the current level and the managed flag.
-static constexpr profile::Rva RVA_RDC_get_auto = {0x22A2444, 0x22582D8};
-static constexpr profile::Rva RVA_RDC_set_auto = {0x22A2460, 0x2262080};
-static constexpr profile::Rva RVA_AnyValidInputWasTriggered = {0x2552950, 0x2540434};
-// Return address after WaitForStartCo.MoveNext calls AnyValidInputWasTriggered.
-static constexpr profile::Rva RVA_WaitForStart_after_input = {0x254F980, 0x253D2E4};
 
 static std::atomic<bool> g_autoplay_requested{false};
 static bool g_autoplay_custom_level = false;
@@ -197,8 +190,9 @@ void game_set_custom_autoplay(bool on) {
 static void set_native_autoplay(bool on) {
     using GetAuto = bool (*)(const MethodInfo*);
     using SetAuto = void (*)(bool, const MethodInfo*);
-    auto get_auto = reinterpret_cast<GetAuto>(g_il2cpp_base + RVA_RDC_get_auto);
-    auto set_auto = reinterpret_cast<SetAuto>(g_il2cpp_base + RVA_RDC_set_auto);
+    auto get_auto = reinterpret_cast<GetAuto>(binding::RDC_get_auto);
+    auto set_auto = reinterpret_cast<SetAuto>(binding::RDC_set_auto);
+    if (!get_auto || !set_auto) return;
     if (on) {
         if (!g_autoplay_applied) g_previous_auto = get_auto(nullptr);
         set_auto(true, nullptr);
@@ -221,7 +215,7 @@ static bool hk_any_valid_input(void* self, const MethodInfo* method) {
     // Satisfy only the initial start prompt. Other callers handle gameplay
     // and retry input and must continue to read the player's actual taps.
     auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    if (caller == g_il2cpp_base + RVA_WaitForStart_after_input &&
+    if (caller == binding::WaitForStart_after_input &&
         g_autoplay_applied && g_autoplay_requested.load() && !input_ui_open()) {
         void* controller = fn_get_controller();
         if (controller && !fn_get_paused(controller)) return true;
@@ -334,7 +328,7 @@ void game_apply_queued_options() {
         }
         // load the mobile main menu directly (our own clean quit path)
         typedef void (*pfn_ls)(void*);
-        ((pfn_ls)(g_il2cpp_base + profile::Rva{0x45D8190, 0x45A48E8}))(il2cpp.string_new("scnMobileMenu"));
+        ((pfn_ls)(binding::SceneManager_LS1))(il2cpp.string_new("scnMobileMenu"));
         LOGI("game: quit to mobile menu issued");
     }
     if (g_queued_goto_menu_fwd) {
@@ -348,7 +342,7 @@ void game_apply_queued_options() {
             set_string_field(fld_internalLevelName, nullptr);
         }
         LOGI("game: deferred menu load (direct, no DOTween.KillAll)");
-        ((void (*)(void*))(g_il2cpp_base + profile::Rva{0x45D8190, 0x45A48E8}))(il2cpp.string_new("scnMobileMenu"));
+        ((void (*)(void*))(binding::SceneManager_LS1))(il2cpp.string_new("scnMobileMenu"));
     }
     if (g_debug_menu.load() == DebugMenuStatus::Pending) {
         g_debug_menu.store(open_debug_menu());
@@ -374,7 +368,7 @@ int game_get_difficulty() {
 }
 
 bool game_pause_for_overlay() {
-    if (!game_init()) return false;
+    if (!game_init() || !m_TogglePauseGame) return false;
     if (g_paused_by_us) return true;
     void* controller = fn_get_controller();
     if (!controller) return false; // no gameplay scene (menu)
@@ -405,7 +399,6 @@ void game_resume_overlay_pause() {
 // ------------------------------------------------------------------ diagnostics
 // Safety fuses (silent in release builds).
 
-static constexpr profile::Rva RVA_string_new_size = {0x1F87C60, 0x1F84370}; // String::NewSize(len)
 
 typedef void* (*pfn_string_new_size)(int len);
 static pfn_string_new_size orig_string_new_size = nullptr;
@@ -420,30 +413,12 @@ extern "C" void* hk_string_new_size_c(int len) {
 
 static void game_install_diag_hooks() {
     if (!g_il2cpp_base) return;
-    orig_string_new_size = (pfn_string_new_size)hook_install(
-        (void*)(g_il2cpp_base + RVA_string_new_size), (void*)&hk_string_new_size_c);
-}
-
-// The song-loading machinery is the source of the dangling-string corruption
-// on the custom path. Neutralize the entry points: skip them entirely so the
-// level loads silently and the corrupted-string code never runs.
-static constexpr profile::Rva RVA_scnGame_ReloadSong         = {0x251F9D4, 0x250CFD4}; // void ReloadSong(bool force)
-static constexpr profile::Rva RVA_scnGame_ReloadCustomSounds = {0x2520ED4, 0x250E4E4}; // void ReloadCustomSounds(bool force)
-
-typedef void (*pfn_void_bool)(void* self, bool force);
-static pfn_void_bool orig_reloadsong = nullptr;
-static pfn_void_bool orig_reloadcustomsounds = nullptr;
-
-extern "C" void hk_ReloadSong_c(void* self, bool force) {
-    orig_reloadsong(self, force);
-}
-extern "C" void hk_ReloadCustomSounds_c(void* self, bool force) {
-    orig_reloadcustomsounds(self, force);
+    hook_bind(orig_string_new_size,
+        (void*)(binding::string_new_size), (void*)&hk_string_new_size_c);
 }
 
 // string.Concat(str0,str1,str2,str3) - one of its args is a dangling string
 // during custom level loading. Log the caller + args to find the source.
-static constexpr profile::Rva RVA_string_Concat4 = {0x3AC5BD8, 0x3A8E110};
 
 typedef void* (*pfn_concat4)(void* s0, void* s1, void* s2, void* s3);
 static pfn_concat4 orig_concat4 = nullptr;
@@ -480,7 +455,6 @@ static void* resolve_string_arg(void* p) {
 
 // string.Split(char separator, options) - the same codegen bug hits it: the
 // string argument can be a stack address. Fix it the same way.
-static constexpr profile::Rva RVA_string_Split = {0x3AC816C, 0x3A906A4};
 
 typedef void* (*pfn_split)(void* str, int32_t sep, int32_t options);
 static pfn_split orig_split = nullptr;
@@ -496,8 +470,6 @@ extern "C" void* hk_split_c(void* str, int32_t sep, int32_t options) {
 
 // string.Concat overloads: all of them can receive the mis-passed stack
 // pointer (il2cpp codegen bug) - fix every overload.
-static constexpr profile::Rva RVA_string_Concat2 = {0x3AB8898, 0x3A80DD0};
-static constexpr profile::Rva RVA_string_Concat3 = {0x3AC5674, 0x3A8DBAC};
 
 typedef void* (*pfn_concat2)(void* a, void* b);
 typedef void* (*pfn_concat3)(void* a, void* b, void* c);
@@ -539,8 +511,6 @@ extern "C" void* hk_concat4_c(void* s0, void* s1, void* s2, void* s3) {
 // (async UniTask path captures a span over a collected temporary string -
 // a PC-leftover bug exposed by mobile GC timing). Validate the string and
 // skip the load when it is corrupted.
-static constexpr profile::Rva RVA_TextureManager_LoadTexture    = {0x229ED28, 0x2226EE8};
-static constexpr profile::Rva RVA_TextureManager_LoadNewSprite  = {0x229EBA8, 0x2226D68};
 
 // LoadTexture(string filePath, out LoadResult status, int maxSideSize) -> Texture2D
 typedef void* (*pfn_loadtexture)(void* filePath, void* status, int32_t maxSide);
@@ -624,10 +594,6 @@ extern "C" void* hk_LoadNewSprite_c(void* filePath, void* status, float ppu, int
 // MissingFile. Fix: while LoadTexture runs, substitute the ORIGINAL path in
 // RDFile.Exists / RDFile.ReadAllBytes. Additionally force the Exists-failure
 // branch to fall through (the ReadAllBytes hook substitutes the path anyway).
-static constexpr profile::Rva RVA_RDFile_Exists      = {0x240AB70, 0x2409908}; // static bool Exists(string)
-static constexpr profile::Rva RVA_RDFile_ReadAllBytes= {0x2414A80, 0x2411B98}; // static byte[] ReadAllBytes(string, out LoadResult)
-static constexpr profile::Rva RVA_LoadTexture_exists_fail = {0x229F130, 0x22272F0}; // tbz -> NOP
-static constexpr profile::Rva RVA_LoadTexture_skip_lookup = {0x229F0A8, 0x2227268}; // lookup-fail return -> jump to file path
 
 typedef bool (*pfn_exists)(void* path);
 typedef void* (*pfn_readallbytes)(void* path, void* status);
@@ -646,7 +612,6 @@ extern "C" void* hk_RDFile_ReadAllBytes_c(void* path, void* status) {
 
 // Difficulty UI: for custom levels force ShowAll so the bottom-right
 // difficulty indicator appears (PC behavior the mobile build skips).
-static constexpr profile::Rva RVA_DetermineDifficultyUIMode = {0x22805A4, 0x224AFBC}; // static DifficultyUIMode DetermineDifficultyUIMode(float highestBPM)
 
 typedef int32_t (*pfn_difmode)(float bpm);
 static pfn_difmode  orig_difmode = nullptr;
@@ -665,12 +630,6 @@ extern "C" int32_t hk_DetermineDifficultyUIMode_c(float bpm) {
 // name-based load overloads and route to the game's own
 // ADOBase.GoToLevelSelect() (it uses GCNS.sceneLevelSelect, which ADOStartup
 // rewrites to "scnMobileMenu" on mobile - no managed string needed).
-static constexpr profile::Rva RVA_SceneManager_LS1        = {0x45D8190, 0x45A48E8}; // LoadScene(string)
-static constexpr profile::Rva RVA_SceneManager_LS2        = {0x45D8090, 0x45A47E8}; // LoadScene(string, LoadSceneMode)
-static constexpr profile::Rva RVA_SceneManager_LS3        = {0x45D80FC, 0x45A4854}; // LoadScene(string, LoadSceneParameters) -> Scene(int)
-static constexpr profile::Rva RVA_SceneManager_LSA1       = {0x45D82D4, 0x45A4A2C}; // LoadSceneAsync(string)
-static constexpr profile::Rva RVA_SceneManager_LSA2       = {0x45D832C, 0x45A4A84}; // LoadSceneAsync(string, LoadSceneParameters)
-static constexpr profile::Rva RVA_ADOBase_GoToLevelSelect = {0x2420BBC, 0x241F89C}; // static void GoToLevelSelect()
 
 typedef void    (*pfn_ls1)(void* name);
 typedef void    (*pfn_ls2)(void* name, int32_t mode);
@@ -716,23 +675,23 @@ static void go_to_level_select() {
 }
 
 extern "C" void hk_LS1_c(void* name) {
-    if (g_ready && scene_is_scncls(name)) { go_to_level_select(); return; }
+    if (game_ready() && scene_is_scncls(name)) { go_to_level_select(); return; }
     orig_ls1(name);
 }
 extern "C" void hk_LS2_c(void* name, int32_t mode) {
-    if (g_ready && scene_is_scncls(name)) { go_to_level_select(); return; }
+    if (game_ready() && scene_is_scncls(name)) { go_to_level_select(); return; }
     orig_ls2(name, mode);
 }
 extern "C" int32_t hk_LS3_c(void* name, int32_t mode, int32_t phys) {
-    if (g_ready && scene_is_scncls(name)) { go_to_level_select(); return 0; }
+    if (game_ready() && scene_is_scncls(name)) { go_to_level_select(); return 0; }
     return orig_ls3(name, mode, phys);
 }
 extern "C" void* hk_LSA1_c(void* name) {
-    if (g_ready && scene_is_scncls(name)) { go_to_level_select(); return nullptr; }
+    if (game_ready() && scene_is_scncls(name)) { go_to_level_select(); return nullptr; }
     return orig_lsa1(name);
 }
 extern "C" void* hk_LSA2_c(void* name, int32_t mode, int32_t phys) {
-    if (g_ready && scene_is_scncls(name)) { go_to_level_select(); return nullptr; }
+    if (game_ready() && scene_is_scncls(name)) { go_to_level_select(); return nullptr; }
     return orig_lsa2(name, mode, phys);
 }
 
@@ -746,16 +705,12 @@ extern "C" void* hk_LSA2_c(void* name, int32_t mode, int32_t phys) {
 // pending. Entry hooks additionally swap in customLevelPaths[0] if a bogus
 // path was passed.
 
-static constexpr profile::Rva RVA_scnGame_LoadAndPlayLevel = {0x251DA58, 0x250AFE8};
-static constexpr profile::Rva RVA_scnGame_LoadLevel        = {0x251E060, 0x250B5F0};
-static constexpr profile::Rva RVA_LevelData_LoadLevel      = {0x24BDFA0, 0x24A014C};
-static constexpr profile::Rva RVA_ADOBase_get_isInternalLevel = {0x2412EA0, 0x2410038};
 
 // LoadCustomLevel installs a single-element array containing the exact
 // managed string we pass in. An official level can still use scnGame.
 static Il2CppString* loader_level_path() {
     auto* expected = g_loader_level_path.load();
-    if (!g_ready || !expected) return nullptr;
+    if (!game_ready() || !expected) return nullptr;
     void* paths = nullptr;
     il2cpp.field_static_get_value(fld_customLevelPaths, &paths);
     if (!paths) return nullptr;
@@ -793,7 +748,6 @@ typedef bool (*pfn_isinternal)(void);
 typedef Il2CppString* (*pfn_get_song_filename)(void* self);
 
 // RVA: public System.String ADOFAI.LevelData.get_songFilename(); // 0x24c5040
-static constexpr profile::Rva RVA_LevelData_get_songFilename = {0x24C5040, 0x24A71EC};
 
 static pfn_loadandplay orig_loadandplay = nullptr;
 static pfn_loadlevel2  orig_scngame_loadlevel = nullptr;
@@ -809,7 +763,7 @@ static void game_set_current_song_key(void* self) {
     if (!game_custom_pending()) return;
     void* levelData = scene_ref(self, scene_data); // scnGame.levelData
     if (!levelData) return;
-    Il2CppString* fn = ((pfn_get_song_filename)(g_il2cpp_base + RVA_LevelData_get_songFilename))(levelData);
+    Il2CppString* fn = ((pfn_get_song_filename)(binding::LevelData_get_songFilename))(levelData);
     if (!fn) {
         // no song setting: fall back to the level path (still non-empty)
         fn = (Il2CppString*)scene_ref(self, scene_path); // scnGame.levelPath
@@ -851,43 +805,11 @@ extern "C" bool hk_get_isInternalLevel_c() {
 // WorldData.dict[scrController.currentWorldString] lookups; for custom levels
 // currentWorldString is null on mobile -> ArgumentNullException("key").
 // Custom levels are never DLC/boss levels, so short-circuit them to false.
-static constexpr profile::Rva RVA_ADOBase_get_isDLCLevel     = {0x24200B4, 0x241ED90};
-static constexpr profile::Rva RVA_ADOBase_get_isBossLevel    = {0x242014C, 0x241EE28};
-static constexpr profile::Rva RVA_ADOBase_get_isCLSBossLevel = {0x2420220, 0x241EEFC};
-
-// ReloadSongCo (scnGame's song-loading coroutine) contains an unconditional
-// retry branch at 0x252d41c: "b 0x252cf14". On the custom-level path it loops
-// and reloads the song thousands of times per second -> OOM. Redirect the
-// branch to the bailout path (0x252d420, "return false") instead.
-static constexpr profile::Rva RVA_ReloadSongCo_loopback = {0x252D41C, 0x251AA90};
-// also throttle MoveNext: end the coroutine if driven > 240 times/second
-static constexpr profile::Rva RVA_ReloadSongCo_MoveNext = {0x252CD34, 0x251A3A8};
-
-// Surgical patches to neutralize the runaway state machine completely:
-//  0x252CD58: "tbnz w8,#0, 0x252ce6c" (state dispatch) -> "b 0x252d424"
-//             (return false - coroutine finishes immediately)
-//  0x252CEFC: "bl get_isInternalLevel" -> "mov w0, wzr"
-//             (the check always sees false; the loop never even calls out)
-//  0x252D4F0: "bl il2cpp_raise_exception" -> "b 0x252d424"
-//             (all error paths become a clean "coroutine finished" instead
-//              of throwing - this il2cpp build's exception machinery crashes)
-static constexpr profile::Rva RVA_RSC_patch_dispatch = {0x252CD58, 0x251A3CC};
-static constexpr profile::Rva RVA_RSC_patch_isint     = {0x252CEFC, 0x251A570};
-static constexpr profile::Rva RVA_RSC_patch_raise     = {0x252D4F0, 0x251AB64};
 
 typedef bool (*pfn_boolgetter)(void);
 static pfn_boolgetter orig_get_isdlclevel = nullptr;
 static pfn_boolgetter orig_get_isbosslevel = nullptr;
 static pfn_boolgetter orig_get_isclsbosslevel = nullptr;
-
-// ReloadSongCo.MoveNext -> bool (kept as a passthrough hook slot)
-typedef bool (*pfn_movenext)(void* self);
-static pfn_movenext orig_reloadsongco_movenext = nullptr;
-
-extern "C" bool hk_ReloadSongCo_MoveNext_c(void* self) {
-    return orig_reloadsongco_movenext(self);
-}
-
 extern "C" bool hk_get_isDLCLevel_c() {
     if (game_custom_pending()) return false;
     return orig_get_isdlclevel();
@@ -956,107 +878,99 @@ static void hk_lanterns_setup(void* self, const MethodInfo* method) {
 }
 
 bool game_install_load_level_hooks() {
-    if (orig_loadandplay && orig_scngame_loadlevel && orig_leveldata_loadlevel && orig_get_isinternal)
-        return true;
+    if (binding::charts) return true;
     if (!g_il2cpp_base) return false;
 
     game_install_diag_hooks();
 
-    if (!orig_any_valid_input) {
+    if (binding::AnyValidInputWasTriggered && binding::WaitForStart_after_input) {
         // The scoped start hook is optional. If installation fails, the
         // normal start prompt still works with native autoplay.
-        orig_any_valid_input = reinterpret_cast<AnyValidInput>(hook_install(
-            reinterpret_cast<void*>(g_il2cpp_base + RVA_AnyValidInputWasTriggered),
-            reinterpret_cast<void*>(&hk_any_valid_input)));
+        hook_bind(orig_any_valid_input,
+            reinterpret_cast<void*>(binding::AnyValidInputWasTriggered),
+            reinterpret_cast<void*>(&hk_any_valid_input));
     }
 
-    fn_is_official_level = reinterpret_cast<ManagedFlag>(g_il2cpp_base + profile::Rva{0x2412CC0, 0x240FE58});
-    fn_get_custom_scene = reinterpret_cast<GetCustomScene>(g_il2cpp_base + profile::Rva{0x241FBA4, 0x241E888});
-    fn_get_artist = reinterpret_cast<LevelMetadata>(g_il2cpp_base + profile::Rva{0x24BD398, 0x249F544});
-    fn_get_song = reinterpret_cast<LevelMetadata>(g_il2cpp_base + profile::Rva{0x24BD40C, 0x249F5B8});
-    fn_get_author = reinterpret_cast<LevelMetadata>(g_il2cpp_base + profile::Rva{0x24BD480, 0x249F62C});
-    fn_lanterns_hide = reinterpret_cast<LanternsAction>(g_il2cpp_base + profile::Rva{0x2256D84, 0x2215198});
-    if (!orig_pause_level_click) {
-        orig_pause_level_click = reinterpret_cast<PauseLevelClick>(hook_install(
-            reinterpret_cast<void*>(g_il2cpp_base + profile::Rva{0x22C270C, 0x22A4FB8}),  // PauseMenu.UpdateLevelDescriptionAndReload
-            reinterpret_cast<void*>(&hk_pause_level_click)));
+    fn_is_official_level = reinterpret_cast<ManagedFlag>(binding::ADOBase_get_isOfficialLevel);
+    fn_get_custom_scene = reinterpret_cast<GetCustomScene>(binding::ADOBase_get_customLevel);
+    fn_get_artist = reinterpret_cast<LevelMetadata>(binding::LevelData_get_artist);
+    fn_get_song = reinterpret_cast<LevelMetadata>(binding::LevelData_get_song);
+    fn_get_author = reinterpret_cast<LevelMetadata>(binding::LevelData_get_author);
+    fn_lanterns_hide = reinterpret_cast<LanternsAction>(binding::EndscreenLanterns_Hide);
+    if (fn_is_official_level && !orig_pause_level_click) {
+        hook_bind(orig_pause_level_click,
+            reinterpret_cast<void*>(binding::PauseMenu_UpdateLevelDescriptionAndReload),  // PauseMenu.UpdateLevelDescriptionAndReload
+            reinterpret_cast<void*>(&hk_pause_level_click));
     }
-    if (!orig_lanterns_setup) {
-        orig_lanterns_setup = reinterpret_cast<LanternsAction>(hook_install(
-            reinterpret_cast<void*>(g_il2cpp_base + profile::Rva{0x2256780, 0x2214B94}),  // EndscreenLanterns.Setup
-            reinterpret_cast<void*>(&hk_lanterns_setup)));
+    if (fn_is_official_level && fn_get_custom_scene && fn_get_artist && fn_get_song &&
+        fn_get_author && fn_lanterns_hide && !orig_lanterns_setup) {
+        hook_bind(orig_lanterns_setup,
+            reinterpret_cast<void*>(binding::EndscreenLanterns_Setup),  // EndscreenLanterns.Setup
+            reinterpret_cast<void*>(&hk_lanterns_setup));
     }
 
-    orig_concat2 = (pfn_concat2)hook_install(
-        (void*)(g_il2cpp_base + RVA_string_Concat2), (void*)&hk_concat2_c);
-    orig_split = (pfn_split)hook_install(
-        (void*)(g_il2cpp_base + RVA_string_Split), (void*)&hk_split_c);
-    orig_concat3 = (pfn_concat3)hook_install(
-        (void*)(g_il2cpp_base + RVA_string_Concat3), (void*)&hk_concat3_c);
-    orig_concat4 = (pfn_concat4)hook_install(
-        (void*)(g_il2cpp_base + RVA_string_Concat4), (void*)&hk_concat4_c);
-    orig_loadtexture = (pfn_loadtexture)hook_install(
-        (void*)(g_il2cpp_base + RVA_TextureManager_LoadTexture), (void*)&hk_LoadTexture_c);
-    orig_loadsprite = (pfn_loadsprite)hook_install(
-        (void*)(g_il2cpp_base + RVA_TextureManager_LoadNewSprite), (void*)&hk_LoadNewSprite_c);
-    orig_rd_exists = (pfn_exists)hook_install(
-        (void*)(g_il2cpp_base + RVA_RDFile_Exists), (void*)&hk_RDFile_Exists_c);
-    orig_rd_readall = (pfn_readallbytes)hook_install(
-        (void*)(g_il2cpp_base + RVA_RDFile_ReadAllBytes), (void*)&hk_RDFile_ReadAllBytes_c);
-    orig_difmode = (pfn_difmode)hook_install(
-        (void*)(g_il2cpp_base + RVA_DetermineDifficultyUIMode), (void*)&hk_DetermineDifficultyUIMode_c);
+    hook_bind(orig_concat2,
+        (void*)(binding::string_Concat2), (void*)&hk_concat2_c);
+    hook_bind(orig_split,
+        (void*)(binding::string_Split), (void*)&hk_split_c);
+    hook_bind(orig_concat3,
+        (void*)(binding::string_Concat3), (void*)&hk_concat3_c);
+    hook_bind(orig_concat4,
+        (void*)(binding::string_Concat4), (void*)&hk_concat4_c);
+    hook_bind(orig_loadtexture,
+        (void*)(binding::TextureManager_LoadTexture), (void*)&hk_LoadTexture_c);
+    hook_bind(orig_loadsprite,
+        (void*)(binding::TextureManager_LoadNewSprite), (void*)&hk_LoadNewSprite_c);
+    hook_bind(orig_rd_exists,
+        (void*)(binding::RDFile_Exists), (void*)&hk_RDFile_Exists_c);
+    hook_bind(orig_rd_readall,
+        (void*)(binding::RDFile_ReadAllBytes), (void*)&hk_RDFile_ReadAllBytes_c);
+    hook_bind(orig_difmode,
+        (void*)(binding::DetermineDifficultyUIMode), (void*)&hk_DetermineDifficultyUIMode_c);
     // NOP the "Exists failed -> return" branch inside LoadTexture
-    patch_write_u32((void*)(g_il2cpp_base + RVA_LoadTexture_exists_fail), 0xD503201F);
+    if (binding::LoadTexture_exists_fail && orig_loadtexture && orig_rd_exists && orig_rd_readall) {
+        auto* site = reinterpret_cast<uint32_t*>(binding::LoadTexture_exists_fail);
+        if (*site == 0x3607fde8) patch_write_u32(site, 0xD503201F);
+        if (*site != 0xD503201F) binding::LoadTexture_exists_fail = 0;
+    } else {
+        binding::LoadTexture_exists_fail = 0;
+    }
     // NOTE: no unconditional patches inside ReloadSongCo anymore. The
     // conditional get_isInternalLevel hook handles custom levels, and the
     // original code paths stay intact for official levels (their internal
     // song loading must not be touched).
     // (The Exists-fail NOP below only affects LoadTexture's file branch.)
 
-    orig_loadandplay = (pfn_loadandplay)hook_install(
-        (void*)(g_il2cpp_base + RVA_scnGame_LoadAndPlayLevel), (void*)&hk_LoadAndPlayLevel_c);
-    orig_scngame_loadlevel = (pfn_loadlevel2)hook_install(
-        (void*)(g_il2cpp_base + RVA_scnGame_LoadLevel), (void*)&hk_LoadLevel_c);
-    orig_leveldata_loadlevel = (pfn_loadlevel2)hook_install(
-        (void*)(g_il2cpp_base + RVA_LevelData_LoadLevel), (void*)&hk_LevelData_LoadLevel_c);
-    orig_get_isinternal = (pfn_isinternal)hook_install(
-        (void*)(g_il2cpp_base + RVA_ADOBase_get_isInternalLevel), (void*)&hk_get_isInternalLevel_c);
+    hook_bind(orig_loadandplay,
+        (void*)(binding::scnGame_LoadAndPlayLevel), (void*)&hk_LoadAndPlayLevel_c);
+    hook_bind(orig_scngame_loadlevel,
+        (void*)(binding::scnGame_LoadLevel), (void*)&hk_LoadLevel_c);
+    hook_bind(orig_leveldata_loadlevel,
+        (void*)(binding::LevelData_LoadLevel), (void*)&hk_LevelData_LoadLevel_c);
+    hook_bind(orig_get_isinternal,
+        (void*)(binding::ADOBase_get_isInternalLevel), (void*)&hk_get_isInternalLevel_c);
 
     // DLC/boss getters: null-key crash guards
-    orig_get_isdlclevel = (pfn_boolgetter)hook_install(
-        (void*)(g_il2cpp_base + RVA_ADOBase_get_isDLCLevel), (void*)&hk_get_isDLCLevel_c);
-    orig_get_isbosslevel = (pfn_boolgetter)hook_install(
-        (void*)(g_il2cpp_base + RVA_ADOBase_get_isBossLevel), (void*)&hk_get_isBossLevel_c);
-    orig_get_isclsbosslevel = (pfn_boolgetter)hook_install(
-        (void*)(g_il2cpp_base + RVA_ADOBase_get_isCLSBossLevel), (void*)&hk_get_isCLSBossLevel_c);
+    hook_bind(orig_get_isdlclevel,
+        (void*)(binding::ADOBase_get_isDLCLevel), (void*)&hk_get_isDLCLevel_c);
+    hook_bind(orig_get_isbosslevel,
+        (void*)(binding::ADOBase_get_isBossLevel), (void*)&hk_get_isBossLevel_c);
+    hook_bind(orig_get_isclsbosslevel,
+        (void*)(binding::ADOBase_get_isCLSBossLevel), (void*)&hk_get_isCLSBossLevel_c);
 
-    // ReloadSongCo: throttle runaway MoveNext driving
-    orig_reloadsongco_movenext = (pfn_movenext)hook_install(
-        (void*)(g_il2cpp_base + RVA_ReloadSongCo_MoveNext), (void*)&hk_ReloadSongCo_MoveNext_c);
-
-    // NOTE: no unconditional patches inside ReloadSongCo anymore. The
-    // conditional get_isInternalLevel hook handles custom levels, and the
-    // original code paths stay intact for official levels (their internal
-    // song loading must not be touched).
-
-    // Skip the song machinery on custom levels (level plays silently).
-    orig_reloadsong = (pfn_void_bool)hook_install(
-        (void*)(g_il2cpp_base + RVA_scnGame_ReloadSong), (void*)&hk_ReloadSong_c);
-    orig_reloadcustomsounds = (pfn_void_bool)hook_install(
-        (void*)(g_il2cpp_base + RVA_scnGame_ReloadCustomSounds), (void*)&hk_ReloadCustomSounds_c);
-
-    // diagnostic probes
 
     // scnCLS -> ADOBase.GoToLevelSelect (mobile main menu)
-    orig_ls1  = (pfn_ls1)hook_install((void*)(g_il2cpp_base + RVA_SceneManager_LS1), (void*)&hk_LS1_c);
-    orig_ls2  = (pfn_ls2)hook_install((void*)(g_il2cpp_base + RVA_SceneManager_LS2), (void*)&hk_LS2_c);
-    orig_ls3  = (pfn_ls3)hook_install((void*)(g_il2cpp_base + RVA_SceneManager_LS3), (void*)&hk_LS3_c);
-    orig_lsa1 = (pfn_lsa1)hook_install((void*)(g_il2cpp_base + RVA_SceneManager_LSA1), (void*)&hk_LSA1_c);
-    orig_lsa2 = (pfn_lsa2)hook_install((void*)(g_il2cpp_base + RVA_SceneManager_LSA2), (void*)&hk_LSA2_c);
+    hook_bind(orig_ls1, (void*)(binding::SceneManager_LS1), (void*)&hk_LS1_c);
+    hook_bind(orig_ls2, (void*)(binding::SceneManager_LS2), (void*)&hk_LS2_c);
+    hook_bind(orig_ls3, (void*)(binding::SceneManager_LS3), (void*)&hk_LS3_c);
+    hook_bind(orig_lsa1, (void*)(binding::SceneManager_LSA1), (void*)&hk_LSA1_c);
+    hook_bind(orig_lsa2, (void*)(binding::SceneManager_LSA2), (void*)&hk_LSA2_c);
     LOGI("game: scnCLS hooks ok (ls1=%p ls2=%p ls3=%p lsa1=%p lsa2=%p)",
          (void*)orig_ls1, (void*)orig_ls2, (void*)orig_ls3, (void*)orig_lsa1, (void*)orig_lsa2);
 
-    bool ok = orig_loadandplay && orig_scngame_loadlevel && orig_leveldata_loadlevel && orig_get_isinternal;
+    bool ok = orig_loadandplay && orig_scngame_loadlevel && orig_leveldata_loadlevel &&
+              orig_get_isinternal && orig_get_isdlclevel && orig_get_isbosslevel &&
+              orig_get_isclsbosslevel && orig_ls1;
     LOGI("game: load-level hooks %s", ok ? "ok" : "FAILED");
     return ok;
 }

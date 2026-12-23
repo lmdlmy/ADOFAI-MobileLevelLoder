@@ -61,7 +61,7 @@ static void* resolve_sym(const char* sym) {
     void* p = dlsym(RTLD_DEFAULT, sym);
     if (p) return p;
     // fallback 2: hard-coded export RVA + module base
-    if (g_il2cpp_base) {
+    if (g_il2cpp_base && profile::active != profile::Build::Unknown) {
         for (const ApiEntry& e : kApiTable) {
             if (strcmp(e.name, sym) == 0) {
                 LOGI("il2cpp: %s resolved via RVA table", sym);
@@ -133,7 +133,9 @@ Il2CppClass* il2cpp_find_class(const char* assembly_name, const char* ns, const 
         const Il2CppImage* img = il2cpp.assembly_get_image(asms[i]);
         if (!img) continue;
         const char* n = il2cpp.image_get_name(img);
-        if (n && strcmp(n, assembly_name) == 0) {
+        if (n && (!strcmp(n, assembly_name) ||
+                  (!strncmp(n, assembly_name, strlen(assembly_name)) &&
+                   !strcmp(n+strlen(assembly_name), ".dll")))) {
             Il2CppClass* k = il2cpp.class_from_name(img, ns, name);
             if (k) return k;
         }

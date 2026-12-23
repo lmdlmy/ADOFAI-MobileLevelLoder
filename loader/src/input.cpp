@@ -1,4 +1,4 @@
-#include "build_profile.hpp"
+#include "bindings.hpp"
 #include "input.hpp"
 #include "hooks.hpp"
 #include "il2cpp.hpp"
@@ -10,14 +10,6 @@
 #include <atomic>
 #include <string>
 
-// arm64 RVAs in order 3.3.1, 3.4.1
-static constexpr profile::Rva RVA_Input_get_touchCount    = {0x46206DC, 0x45ECF98}; // static int Input.get_touchCount()
-static constexpr profile::Rva RVA_Input_GetTouch          = {0x461FE20, 0x45EC6DC}; // static Touch Input.GetTouch(int)
-static constexpr profile::Rva RVA_Input_get_touches       = {0x4620818, 0x45ED0D4}; // static Touch[] Input.get_touches()
-static constexpr profile::Rva RVA_Input_GetMouseButton    = {0x461FD44, 0x45EC600}; // static bool Input.GetMouseButton(int)
-static constexpr profile::Rva RVA_Input_GetMouseButtonDown= {0x461FD80, 0x45EC63C};
-static constexpr profile::Rva RVA_Input_GetMouseButtonUp  = {0x461FDBC, 0x45EC678};
-static constexpr profile::Rva RVA_Input_get_mousePosition = {0x4620204, 0x45ECAC0}; // static Vector3 (HFA)
 
 // Touch struct layout (verified in dump): fingerId @0, position @4, phase @36
 #define TOUCH_POS   4
@@ -235,7 +227,6 @@ static bool route_touch_samples(TouchEvent* touches, int count) {
     static thread_local bool processing = false;
     if (!processing) {
         processing = true;
-        if (!game_ready()) game_init();
         if (game_ready()) process_main_thread_actions();
         processing = false;
     }
@@ -326,23 +317,23 @@ bool input_hooks_install() {
     if (orig_touchcount) return true; // already installed
     if (!g_il2cpp_base) return false;
 
-    void* get_touch = reinterpret_cast<void*>(g_il2cpp_base + RVA_Input_GetTouch);
-    void* touch_trampoline = hook_install(get_touch, reinterpret_cast<void*>(&hk_GetTouch_asm));
-    raw_gettouch = touch_trampoline ? touch_trampoline : get_touch;
-    void* touch_count = reinterpret_cast<void*>(g_il2cpp_base + RVA_Input_get_touchCount);
-    orig_touchcount = reinterpret_cast<pfn_get_touchcount>(
-        hook_install(touch_count, reinterpret_cast<void*>(&hk_get_touchCount)));
+    void* get_touch = reinterpret_cast<void*>(binding::Input_GetTouch);
+    hook_bind(raw_gettouch, get_touch, reinterpret_cast<void*>(&hk_GetTouch_asm));
+    void* touch_trampoline = raw_gettouch;
+    if (!raw_gettouch) raw_gettouch = get_touch;
+    void* touch_count = reinterpret_cast<void*>(binding::Input_get_touchCount);
+    hook_bind(orig_touchcount, touch_count, reinterpret_cast<void*>(&hk_get_touchCount));
     raw_touchcount = orig_touchcount ? orig_touchcount : reinterpret_cast<pfn_get_touchcount>(touch_count);
-    orig_mouse_btn = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButton), (void*)&hk_GetMouseButton);
-    orig_mouse_btn_down = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButtonDown), (void*)&hk_GetMouseButtonDown);
-    orig_mouse_btn_up = (pfn_get_mouse_button)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_GetMouseButtonUp), (void*)&hk_GetMouseButtonUp);
-    orig_mouse_pos = (pfn_get_mouse_position)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_get_mousePosition), (void*)&hk_get_mousePosition_c);
-    orig_get_touches = (pfn_get_touches)hook_install(
-        (void*)(g_il2cpp_base + RVA_Input_get_touches), (void*)&hk_get_touches);
+    hook_bind(orig_mouse_btn,
+        (void*)(binding::Input_GetMouseButton), (void*)&hk_GetMouseButton);
+    hook_bind(orig_mouse_btn_down,
+        (void*)(binding::Input_GetMouseButtonDown), (void*)&hk_GetMouseButtonDown);
+    hook_bind(orig_mouse_btn_up,
+        (void*)(binding::Input_GetMouseButtonUp), (void*)&hk_GetMouseButtonUp);
+    hook_bind(orig_mouse_pos,
+        (void*)(binding::Input_get_mousePosition), (void*)&hk_get_mousePosition_c);
+    hook_bind(orig_get_touches,
+        (void*)(binding::Input_get_touches), (void*)&hk_get_touches);
 
     const bool ok = orig_touchcount || orig_get_touches || orig_mouse_btn ||
                     orig_mouse_btn_down || orig_mouse_btn_up;

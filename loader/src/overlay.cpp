@@ -1,3 +1,4 @@
+#include "bindings.hpp"
 #include "overlay.hpp"
 #include "input.hpp"
 #include "util.hpp"
@@ -787,10 +788,16 @@ static void draw_game_page(DebugMenuStatus debug_menu) {
         game_set_no_fail(g_nofail_setting);
         save_settings();
     }
+    const bool can_auto = binding::RDC_get_auto && binding::RDC_set_auto;
+    ImGui::BeginDisabled(!can_auto);
     if (ToggleSwitch(S("自制谱面自动播放", "Custom level autoplay"), &g_custom_autoplay)) {
         game_set_custom_autoplay(g_custom_autoplay);
         save_settings();
     }
+    ImGui::EndDisabled();
+    if (!can_auto) ImGui::TextDisabled("%s", S("当前版本不支持自动播放", "Autoplay unavailable"));
+    if (profile::active == profile::Build::Unknown)
+        ImGui::TextDisabled("%s", S("动态适配模式", "Dynamic compatibility mode"));
 
     ImGui::Spacing();
     ImGui::Separator();

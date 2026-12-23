@@ -7,14 +7,18 @@
 
 ## 版本匹配
 
-Loader 在安装 Hook 前检查内存中 libil2cpp.so 的 GNU Build ID。未知构建会跳过所有 Hook。日志中的 `bootstrap: arm64 profile` 显示实际选中的版本。
+启动后先等 EGL 提交画面，再由工作线程确认 IL2CPP 域、核心库和游戏类可用。Loader 按类名、方法名、静态标志、返回类型和参数类型查找方法，检查入口位于本库的可执行段，再安装输入与关卡 Hook。地址仅在当前进程中缓存。
+
+以下两个 arm64 构建有备用地址表。其他版本进入动态模式，不使用旧偏移。关键签名、触摸结构或关卡字段不匹配时，加载界面保持关闭。自动播放方法缺失时开关置灰。动态模式跳过原生字符串分配保护、特定的贴图分支修改、渲染保护及自动跳过开场点击，必要时请手动点击开始。
+
+开启日志后查看 `bootstrap: arm64 profile` 和 `compat: metadata=… fallback=…`。前者显示地址表版本或 dynamic，后者统计动态解析和回退数量。
 
 | 游戏版本 | arm64 libil2cpp.so Build ID |
 | --- | --- |
 | 3.3.1 | `47b7ab400aec5ed73e7faad6f4d41e5932bd6f0c` |
 | 3.4.1 | `f8736b9c8ba4eb84fca0d03896b92c9a8cf133e5` |
 
-3.4.1 地址已静态核对，真机测试待完成。仓库 gamelibs 保留 3.3.1 样本。测试时仅替换 `libadofailoader.so`，保留对应游戏版本的原生库和元数据。
+两个构建已做静态检查，动态模式和真机功能仍需验证。仓库 gamelibs 保留 3.3.1 样本。测试时仅替换 `libadofailoader.so`，保留对应游戏版本的原生库和元数据。
 
 ## 目录结构
 
@@ -43,7 +47,7 @@ adofai-mobilelevelloder/
 
 ## 快速开始
 
-1. 进入 `loader` 目录执行 `./build.sh`，生成 `out/libadofailoader.so`（正式版 v1.0）
+1. 从对应提交的 GitHub Actions 运行记录下载 `libadofailoader` 构建产物，或进入 `loader` 目录执行 `./build.sh`。仓库中历史 `out/` 文件不代表当前提交。
 2. 按 `install方法以及示例/install.txt` 中的步骤安装：
    - 将 `libadofailoader.so` 放入 APK 的 `lib/arm64-v8a/` 目录
    - 在 dex 中植入 `System.loadLibrary("adofailoader")`
@@ -53,7 +57,7 @@ adofai-mobilelevelloder/
    包内有多个 `.adofai` 时会弹出列表让你选一个。
 
 
-## 功能一览（正式版 v1.0）
+## 功能一览
 
 - **文件选择器**：默认在屏幕中央以半屏宽打开，可拖动标题栏和拉动边缘。单击选中，双击文件夹进入，双击 `..` 返回可访问的上级目录。列表可直接滑动，「…」内可切换常用位置。下次打开回到最近一次载入谱面的来源目录。
 - **悬浮按钮**点击打开文件选择器。拖到任一屏幕边缘松手后会自动贴边，保留半透明的入口。

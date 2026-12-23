@@ -32,6 +32,7 @@ COMMON="-target $TARGET -std=c++17 -O2 -fPIC -fvisibility=hidden -fno-rtti \
 clang++ $COMMON -c -o $OUT/main.o     $SRC/main.cpp
 clang++ $COMMON -c -o $OUT/util.o     $SRC/util.cpp
 clang++ $COMMON -c -o $OUT/hooks.o    $SRC/hooks.cpp
+clang++ $COMMON -c -o $OUT/bindings.o   $SRC/bindings.cpp
 clang++ $COMMON -c -o $OUT/il2cpp.o   $SRC/il2cpp.cpp
 clang++ $COMMON -c -o $OUT/game.o     $SRC/game.cpp
 clang++ $COMMON -c -o $OUT/input.o    $SRC/input.cpp
@@ -65,7 +66,7 @@ clang++ $COMMON -shared -o $OUT/libadofailoader.so \
   -Wl,-z,max-page-size=16384 \
   -Wl,--build-id=sha1 \
   -Wl,--gc-sections \
-  $OUT/main.o $OUT/util.o $OUT/hooks.o $OUT/il2cpp.o $OUT/game.o \
+  $OUT/main.o $OUT/util.o $OUT/hooks.o $OUT/bindings.o $OUT/il2cpp.o $OUT/game.o \
   $OUT/input.o $OUT/render.o $OUT/overlay.o $OUT/shims.o $OUT/asm.o \
   $OUT/zipfile.o $OUT/zipimport.o $OUT/renderfix.o \
   $OUT/imgui.o $OUT/imgui_draw.o $OUT/imgui_tables.o $OUT/imgui_widgets.o $OUT/imgui_gl3.o \
