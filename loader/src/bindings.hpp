@@ -37,6 +37,7 @@ inline uintptr_t scnGame_LoadAndPlayLevel = 0;
 inline uintptr_t scnGame_LoadLevel = 0;
 inline uintptr_t LevelData_LoadLevel = 0;
 inline uintptr_t LevelData_get_songFilename = 0;
+inline uintptr_t LevelData_get_Hash = 0;
 inline uintptr_t LevelData_get_artist = 0;
 inline uintptr_t LevelData_get_song = 0;
 inline uintptr_t LevelData_get_author = 0;
@@ -105,6 +106,8 @@ inline const Method methods[] = {
     {&LevelData_LoadLevel, {0x24BDFA0, 0x24A014C}, "ADOFAI", "LevelData", "LoadLevel", false, true,
      "System.Boolean", {"System.String", "LoadResult&"}},
     {&LevelData_get_songFilename, {0x24C5040, 0x24A71EC}, "ADOFAI", "LevelData", "get_songFilename", false, true,
+     "System.String", {}},
+    {&LevelData_get_Hash, {0x24BD224, 0x249F3D0}, "ADOFAI", "LevelData", "get_Hash", false, false,
      "System.String", {}},
     {&LevelData_get_artist, {0x24BD398, 0x249F544}, "ADOFAI", "LevelData", "get_artist", false, false,
      "System.String", {}},

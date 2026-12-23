@@ -1,3 +1,4 @@
+#include "local_chart_key.hpp"
 #include "bindings.hpp"
 #include "game.hpp"
 #include "renderfix.hpp"
@@ -860,6 +861,28 @@ static bool has_text(const Il2CppString* text) {
     return text && text->length > 0;
 }
 
+// FinishCustomLevelLoading reads Hash before the endscreen exists.
+// Only substitute a key for the exact Loader scene and its active LevelData.
+static LevelMetadata orig_level_hash = nullptr;
+static Il2CppString* hk_level_hash(void* self, const MethodInfo* method) {
+    auto* path = loader_level_path();
+    if (self && has_text(path) && fn_is_scn_game() && !fn_is_official_level(nullptr)) {
+        auto* current = scene_ref(fn_get_custom_scene(nullptr), scene_data);
+        if (current == self && local_chart::needs_key(self, current, false,
+                has_text(fn_get_artist(self, nullptr)), has_text(fn_get_song(self, nullptr)),
+                has_text(fn_get_author(self, nullptr)))) {
+            char key[32];
+            local_chart::make_key(path->chars, path->length, key);
+            auto* result = il2cpp.string_new(key);
+            if (result) {
+                LOGI("game: local chart key used for empty metadata");
+                return result;
+            }
+        }
+    }
+    return orig_level_hash(self, method);
+}
+
 static void hk_lanterns_setup(void* self, const MethodInfo* method) {
     if (game_custom_pending() && fn_is_scn_game() && !fn_is_official_level(nullptr)) {
         const auto* scene = static_cast<const uint8_t*>(fn_get_custom_scene(nullptr));
@@ -897,6 +920,12 @@ bool game_install_load_level_hooks() {
     fn_get_song = reinterpret_cast<LevelMetadata>(binding::LevelData_get_song);
     fn_get_author = reinterpret_cast<LevelMetadata>(binding::LevelData_get_author);
     fn_lanterns_hide = reinterpret_cast<LanternsAction>(binding::EndscreenLanterns_Hide);
+    if (binding::LevelData_get_Hash && fn_is_official_level && fn_get_custom_scene &&
+        fn_get_artist && fn_get_song && fn_get_author && !orig_level_hash) {
+        hook_bind(orig_level_hash, reinterpret_cast<void*>(binding::LevelData_get_Hash),
+                  reinterpret_cast<void*>(&hk_level_hash));
+    }
+    if (!orig_level_hash) LOGW("game: local chart key fallback unavailable");
     if (fn_is_official_level && !orig_pause_level_click) {
         hook_bind(orig_pause_level_click,
             reinterpret_cast<void*>(binding::PauseMenu_UpdateLevelDescriptionAndReload),  // PauseMenu.UpdateLevelDescriptionAndReload
